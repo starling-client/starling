@@ -9,7 +9,7 @@
 //! walking instead. A Pojav drawer's buttons are laid out open. What has no match here (Zalith's
 //! layer and chat events and its hidden layers, Pojav's menu and show/hide-controls keys, keys
 //! the game has no name for) is left out and counted.
-use super::{Control, ControlStyle, CustomButton, Placement, Settings};
+use super::{Control, ControlStyle, CustomButton, JoystickStyle, Placement, Settings};
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -125,6 +125,7 @@ pub fn convert(bytes: &[u8], file_name: &str) -> Result<Converted, String> {
             center,
             side,
             floating,
+            style,
         }) => {
             for row in &mut settings.layouts {
                 let place = &mut row[Control::Move as usize];
@@ -132,6 +133,9 @@ pub fn convert(bytes: &[u8], file_name: &str) -> Result<Converted, String> {
                 place.size = side;
             }
             settings.dynamic_joystick = floating;
+            if let Some(style) = style {
+                settings.joystick_style = style;
+            }
             1
         }
         None => 2,
@@ -163,6 +167,8 @@ struct Stick {
     side: f32,
     /// It starts where the thumb lands (Mojo's not `absolute`); Zalith's never moves.
     floating: bool,
+    /// Its colours, where the layout keeps them (Mojo and Pojav; Zalith keeps them in its settings).
+    style: Option<JoystickStyle>,
 }
 
 impl Found {
@@ -219,6 +225,8 @@ struct Widget {
     radius_dp: f32,
     pressed_fill: u32,
     pressed_stroke: u32,
+    /// The label's colour; 0 for the theme's.
+    text: u32,
     toggle: bool,
     passthrough: bool,
     swipeable: bool,
@@ -255,6 +263,7 @@ impl Widget {
         place.on_click_stroke_color = self.pressed_stroke;
         place.on_toggle_color = self.pressed_fill;
         place.on_toggle_stroke_color = self.pressed_stroke;
+        place.text_color = self.text;
         place.shadow_size = 0.0;
         // Round all along its shorter side: a circle or a pill.
         let pill = self.radius_dp * DENSITY >= w.min(h) / 2.0 * 0.98;
@@ -420,7 +429,27 @@ fn pojav(layout: &Value, found: &mut Found) {
             center: [(x + w / 2.0) / sw, (y + h - side / 2.0) / sh],
             side: side * 0.75 / sh,
             floating: !flag(stick, "absolute", false),
+            style: Some(pojav_stick_style(stick)),
         });
+    }
+}
+
+/// A controlmap joystick's look, as Mojo's ControlJoystick draws it: its ring the button's
+/// `bgColor` inside a `strokeColor` border `strokeWidth` dp wide, a round black knob a third of
+/// the ring (JoystickView's own), the whole at the button's opacity.
+fn pojav_stick_style(stick: &Value) -> JoystickStyle {
+    let opacity = num(stick, "opacity").unwrap_or(1.0).clamp(0.0, 1.0);
+    JoystickStyle {
+        stick_stroke: 0.0,
+        stick_color: 0xFF00_0000,
+        stick_opacity: opacity,
+        stick_size: 1.0 / 3.0,
+        base_stroke: num(stick, "strokeWidth").unwrap_or(0.0),
+        base_stroke_color: pojav_color(stick, "strokeColor").unwrap_or(0xFFFF_FFFF),
+        base_color: pojav_color(stick, "bgColor").unwrap_or(0x4D00_0000),
+        base_opacity: opacity,
+        base_roundness: 50.0,
+        ..JoystickStyle::default()
     }
 }
 
@@ -511,6 +540,7 @@ fn pojav_widget(button: &Value, rect: [f32; 4], version: i64) -> Widget {
         radius_dp: w.min(h) / 2.0 * corner.clamp(0.0, 100.0) / 100.0 / DENSITY,
         pressed_fill: pressed(fill),
         pressed_stroke: stroke,
+        text: 0,
         toggle: flag(button, "isToggle", false),
         passthrough: flag(button, "passThruEnabled", false),
         swipeable: flag(button, "isSwipeable", false),
@@ -525,6 +555,14 @@ fn pojav_color(button: &Value, key: &str) -> Option<u32> {
     v.as_i64()
         .map(|n| n as u32)
         .or_else(|| v.as_u64().map(|n| n as u32))
+        .map(drawn)
+}
+
+/// A file's ARGB in the order the controls keep and draw a colour (`hud::rgba`: red in the low
+/// byte). Kept as ARGB, every imported layout came out with red and blue swapped (cyan borders
+/// drawn yellow).
+fn drawn(argb: u32) -> u32 {
+    (argb & 0xFF00_FF00) | (argb >> 16 & 0xFF) | (argb & 0xFF) << 16
 }
 
 /// A button's key codes, pressed together (0 is none). Version 1 had one, and Shift, Ctrl and
@@ -669,6 +707,9 @@ fn zalith_widget(button: &Value, styles: &[Value], tenths: f32, common: bool) ->
         }
         None => (1.0, 0x8000_0000, 0, 0.0, 0.0, 0xB380_8080, 0),
     };
+    let text = style
+        .and_then(|s| zalith_color(s, "contentColor"))
+        .unwrap_or(0);
     Some(Widget {
         rect: [x, y, w, h],
         label,
@@ -680,6 +721,7 @@ fn zalith_widget(button: &Value, styles: &[Value], tenths: f32, common: bool) ->
         radius_dp,
         pressed_fill,
         pressed_stroke,
+        text,
         toggle: flag(button, "isToggleable", false),
         passthrough: flag(button, "isPenetrable", false),
         swipeable: flag(button, "isSwipple", false),
@@ -735,6 +777,7 @@ fn zalith_stick(stick: &Value) -> Option<Stick> {
         center: [(x + side / 2.0) / sw, (y + side / 2.0) / sh],
         side: side / sh,
         floating: false,
+        style: None,
     })
 }
 
@@ -756,11 +799,11 @@ fn zalith_radius(radius: &Value) -> f32 {
 fn zalith_color(style: &Value, key: &str) -> Option<u32> {
     let v = style.get(key)?;
     let n = v.as_u64().or_else(|| v.as_i64().map(|n| n as u64))?;
-    Some(if n >> 32 != 0 {
+    Some(drawn(if n >> 32 != 0 {
         (n >> 32) as u32
     } else {
         n as u32
-    })
+    }))
 }
 
 /// A click event's key as the game names it: keys by their GLFW names, the mouse, scrolling and

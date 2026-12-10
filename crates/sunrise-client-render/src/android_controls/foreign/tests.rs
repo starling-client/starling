@@ -531,3 +531,28 @@ fn a_pressed_button_is_under_white_at_60() {
     // An opaque colour keeps its alpha and lightens.
     assert_eq!(pressed(0xFF00_0000) >> 24, 0xFF);
 }
+
+#[test]
+fn colours_come_in_the_order_the_controls_draw_them() {
+    // Endiq's cyan borders came out yellow, a file's ARGB drawn as red in the low byte.
+    assert_eq!(drawn(0xFF00_FFFF), 0xFFFF_FF00);
+    assert_eq!(drawn(0x8012_3456), 0x8056_3412);
+    let style = serde_json::json!({"cyan": 0xFF00_FFFFu64, "black_old": 0xFF00_0000u64 << 32});
+    assert_eq!(zalith_color(&style, "cyan"), Some(0xFFFF_FF00));
+    assert_eq!(zalith_color(&style, "black_old"), Some(0xFF00_0000));
+    let button = serde_json::json!({"strokeColor": -16_711_681i64});
+    assert_eq!(pojav_color(&button, "strokeColor"), Some(0xFFFF_FF00));
+}
+
+#[test]
+fn a_controlmap_joystick_keeps_its_colours() {
+    let stick = serde_json::json!({
+        "bgColor": 0x80FF_0000u32, "strokeColor": -1, "strokeWidth": 3.0, "opacity": 0.5
+    });
+    let style = pojav_stick_style(&stick);
+    assert_eq!(style.base_color, 0x8000_00FF);
+    assert_eq!(style.base_stroke_color, 0xFFFF_FFFF);
+    assert_eq!(style.base_stroke, 3.0);
+    assert_eq!((style.base_opacity, style.stick_opacity), (0.5, 0.5));
+    assert_eq!(style.stick_color, 0xFF00_0000);
+}

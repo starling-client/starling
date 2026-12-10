@@ -1780,7 +1780,7 @@ pub fn draw_goy_hud(
             0.0,
             shadow_c,
         );
-        let fg_col = color::with_alpha(text_c, (alpha.max(0.75) * hud_scale).clamp(0.0, 1.0));
+        let fg_col = color::with_alpha(p.label_color(text_c), (alpha.max(0.75) * hud_scale).clamp(0.0, 1.0));
         draw_button_icon_and_label(&mut ui, [rx, ry, rw, rh], p.icon_id, &label, fg_col);
     }
 

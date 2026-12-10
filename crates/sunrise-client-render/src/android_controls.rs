@@ -1774,7 +1774,10 @@ pub fn draw_goy_static_button(
             label,
             x + (w - width) / 2.0,
             y + (h - 8.0) / 2.0,
-            rgba(245, 243, 255, (opacity.clamp(0.2, 1.0) * 255.0) as u8),
+            scale_alpha(
+                p.label_color(rgba(245, 243, 255, 255)),
+                opacity.clamp(0.2, 1.0),
+            ),
             true,
         );
         let scale = ((w - 6.0).max(1.0) / width.max(1.0)).min(((h - 6.0).max(1.0) / 8.0).min(1.0));

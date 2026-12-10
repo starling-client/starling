@@ -336,6 +336,10 @@ pub struct Placement {
     /// Whether this control/button is visible & interactive while a menu/inventory/title screen is open.
     #[serde(default)]
     pub visible_in_menu: bool,
+    /// The label's colour (as the other colours here, red in the low byte); 0 is the theme's.
+    /// An imported Zalith layout keeps its buttons' own (`contentColor`).
+    #[serde(default)]
+    pub text_color: u32,
 }
 impl Placement {
     pub fn new(x: f32, y: f32, size: f32) -> Self {
@@ -365,6 +369,15 @@ impl Placement {
             on_toggle_stroke_color: 0xFFEADDFF,
             visible_in_game: true,
             visible_in_menu: false,
+            text_color: 0,
+        }
+    }
+    /// The label's colour: its own, or `theme` when it has none.
+    pub fn label_color(self, theme: u32) -> u32 {
+        if self.text_color == 0 {
+            theme
+        } else {
+            self.text_color
         }
     }
     pub fn rect(self, aspect: f32) -> [f32; 4] {
