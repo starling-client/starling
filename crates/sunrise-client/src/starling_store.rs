@@ -188,6 +188,11 @@ pub struct Library {
     /// mixins a game has on, as Sunrise's desktop builds them); empty for a mod's own library.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<String>,
+    /// The release `file` is in when it is not `mods-<build>`: a build's own library releases,
+    /// `mods-<build>-lib<n>` (mod-builds' store.py `lib_tag`). One release held a build's libraries
+    /// and answers, 1000 assets at most, and the 0.9.1 and 0.9.2 stores filled up (2026-12-10).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub release: String,
 }
 
 /// The id of the library of several mods with mixins built together (mod-builds' mod_lib.py
@@ -230,6 +235,24 @@ impl Library {
             && self.library.ends_with(".so")
             && self.identity.split(' ').next() == Some(build)
             && self.identity.split(' ').nth(1) == Some(self.id.as_str())
+            && (self.release.is_empty() || self.release_of(build))
+    }
+
+    /// Whether `release` is one of build `build`'s library releases.
+    fn release_of(&self, build: &str) -> bool {
+        self.release
+            .strip_prefix(&mods_tag(build))
+            .and_then(|rest| rest.strip_prefix("-lib"))
+            .is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// The release of game build `build` this library is downloaded from.
+    pub fn release_in(&self, build: &str) -> String {
+        if self.release.is_empty() {
+            mods_tag(build)
+        } else {
+            self.release.clone()
+        }
     }
 
     /// Whether this library, kept on the phone, plays in game build `build`. A job is the mod and
@@ -516,6 +539,25 @@ mod tests {
             size: 10,
             identity: format!("{commit} {id} 1.0.0 1.92.0"),
             mods: Vec::new(),
+            release: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_library_is_downloaded_from_its_builds_own_release() {
+        let commit = "c".repeat(40);
+        let mut one = library("one", &"1".repeat(64), &commit);
+        assert_eq!(one.release_in(&commit), mods_tag(&commit));
+        one.release = format!("mods-{commit}-lib2");
+        assert!(one.is_for(&commit));
+        assert_eq!(one.release_in(&commit), format!("mods-{commit}-lib2"));
+        for elsewhere in [
+            format!("mods-{}-lib2", "d".repeat(40)),
+            format!("mods-{commit}-lib22"),
+            "store".into(),
+        ] {
+            one.release = elsewhere;
+            assert!(!one.is_for(&commit));
         }
     }
 

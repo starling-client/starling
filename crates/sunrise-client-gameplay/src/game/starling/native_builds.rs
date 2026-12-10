@@ -892,7 +892,6 @@ fn compile_from_store(
     }
     let cache = dir().join(STORE_LIBS);
     std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let tag = store::mods_tag(&build.build);
     for library in &libraries {
         let path = cache.join(&library.file);
         if file_sha256(&path).as_deref() != Some(library.sha256.as_str()) {
@@ -901,7 +900,7 @@ fn compile_from_store(
                 mods_label(std::slice::from_ref(&library.id))
             ));
             let part = cache.join(format!("{}.part", library.file));
-            let url = store::download(repo, &tag, &library.file);
+            let url = store::download(repo, &library.release_in(&build.build), &library.file);
             fetch_library(agent, &url, &part, library.size, &library.sha256, shared)?;
             std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
         }

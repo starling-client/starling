@@ -1217,16 +1217,19 @@ pub fn aux_mouse_phase(pressed: bool, owned: bool, touched: bool) -> Option<Touc
     })
 }
 
+// Written ARGB, kept and drawn with red in the low byte (`argb`): as written they were drawn with
+// red and blue swapped, "Cyan" amber and "Violet" pink (2026-12-10).
 const COLOR_SWATCHES: [(u32, &str); 8] = [
-    (0xFF1E1B2E, "Obsidian"),
-    (0xFF9A7BFF, "Violet"),
-    (0xFFD0BCFF, "Lavender"),
-    (0xFF38BDF8, "Cyan"),
-    (0xFF34D399, "Emerald"),
-    (0xFFFBBF24, "Amber"),
-    (0xFFF87171, "Crimson"),
-    (0xFFF4EFFA, "Snow"),
+    (argb(0xFF1E1B2E), "Obsidian"),
+    (argb(0xFF9A7BFF), "Violet"),
+    (argb(0xFFD0BCFF), "Lavender"),
+    (argb(0xFF38BDF8), "Cyan"),
+    (argb(0xFF34D399), "Emerald"),
+    (argb(0xFFFBBF24), "Amber"),
+    (argb(0xFFF87171), "Crimson"),
+    (argb(0xFFF4EFFA), "Snow"),
 ];
+use crate::android_controls::layout::argb;
 
 const KB_ROWS: &[&[(&str, &str, f32)]] = &[
     &[

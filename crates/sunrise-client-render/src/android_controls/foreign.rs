@@ -561,8 +561,8 @@ fn pojav_color(button: &Value, key: &str) -> Option<u32> {
 /// A file's ARGB in the order the controls keep and draw a colour (`hud::rgba`: red in the low
 /// byte). Kept as ARGB, every imported layout came out with red and blue swapped (cyan borders
 /// drawn yellow).
-fn drawn(argb: u32) -> u32 {
-    (argb & 0xFF00_FF00) | (argb >> 16 & 0xFF) | (argb & 0xFF) << 16
+fn drawn(c: u32) -> u32 {
+    super::layout::argb(c)
 }
 
 /// A button's key codes, pressed together (0 is none). Version 1 had one, and Shift, Ctrl and
