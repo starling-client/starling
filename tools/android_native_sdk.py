@@ -513,6 +513,75 @@ def api_rules(text: str) -> str:
     return text
 
 
+def items(text: str) -> list[str]:
+    """Rust source cut into its top-level items (each with the comments and attributes before it): a piece ends at
+    a `;` or a closing brace back at the top. Braces in comments, strings and character literals don't count."""
+    pieces, depth, start, at = [], 0, 0, 0
+    literal = re.compile(r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])'", re.S)
+    while at < len(text):
+        skip = literal.match(text, at)
+        if skip:
+            at = skip.end()
+            continue
+        c = text[at]
+        depth += (c == "{") - (c == "}")
+        if depth == 0 and c in ";}":
+            pieces.append(text[start:at + 1])
+            start = at + 1
+        at += 1
+    pieces.append(text[start:])
+    return pieces
+
+
+def impl_methods(piece: str) -> tuple[str, str, list[str]] | None:
+    """An `impl Trait for Type { .. }` item: its trait's last name, its type (spaces, `mod_api::` and `+ '_` left
+    out, so the mod's spelling and ours compare) and the methods it defines."""
+    head = re.search(r"\bimpl\b(?:\s*<[^{]*?>)?\s+([\w:]+)(?:<[^{]*?>)?\s+for\s+([^{]+)\{", piece)
+    if not head:
+        return None
+    kind = re.sub(r"\s+|mod_api::|\+'_", "", head.group(2).replace("+ '_", ""))
+    return head.group(1).rsplit("::", 1)[-1], kind, re.findall(r"\bfn\s+(\w+)", piece[head.end():])
+
+
+def own_trait_methods(paths) -> set[tuple[str, str]]:
+    """The (method, type) pairs a mod's own traits give, at any depth of its files: a mod for Sunrise may bring its
+    own bridge to an older API, under the names `starling_compat` gives too."""
+    found = set()
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
+        for head in re.finditer(r"\bimpl\b(?:\s*<[^{]*?>)?\s+[\w:]+(?:<[^{]*?>)?\s+for\s+[^{;]+\{", text):
+            depth, at = 1, head.end()
+            while depth and at < len(text):
+                depth += (text[at] == "{") - (text[at] == "}")
+                at += 1
+            found_impl = impl_methods(text[head.start():at])
+            if found_impl:
+                found.update((name, found_impl[1]) for name in found_impl[2])
+    return found
+
+
+def without_clashes(compat_text: str, own: set[tuple[str, str]]) -> str:
+    """`starling_compat` without its traits that give a method the mod's own traits give the same type: both in
+    scope, every call of it is ambiguous (E0034; Sunrise Tweaks 0.2.0's `compat.rs` has `is_down` and
+    `inventory_slots`, 51 errors). The mod's own is the one it was written against."""
+    pieces = items(compat_text)
+    clashing = set()
+    for piece in pieces:
+        found = impl_methods(piece)
+        if found and any((name, found[1]) in own for name in found[2]):
+            clashing.add(found[0])
+    if not clashing:
+        return compat_text
+    kept = []
+    for piece in pieces:
+        found = impl_methods(piece)
+        declared = re.search(r"\btrait\s+(\w+)", piece.split("{", 1)[0])
+        if (found and found[0] in clashing) or (declared and declared.group(1) in clashing):
+            continue
+        kept.append(piece)
+    return "".join(kept)
+
+
 def compat(work: Path) -> None:
     """A mod made for Horizon (its rows or source name `horizon_`... before `retarget`, or it calls Horizon's
     names): `starling_compat` in its crate, and every file of it `use`s its traits, so the old calls resolve."""
@@ -534,7 +603,9 @@ def compat(work: Path) -> None:
     print(f"mods: {work.name}: {(done.stdout + done.stderr).strip().splitlines()[-1:] or ''}")
     for path, data in kept.items():
         path.write_bytes(data)
-    shutil.copyfile(COMPAT, src / "starling_compat.rs")
+    own = own_trait_methods(path for path in src.rglob("*.rs") if path.resolve() not in elsewhere)
+    (src / "starling_compat.rs").write_text(without_clashes(COMPAT.read_text(encoding="utf-8"), own),
+                                            encoding="utf-8")
 
     def own_crate_file(path: Path) -> bool:
         return any((parent / "Cargo.toml").is_file() for parent in path.parents
