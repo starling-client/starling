@@ -20,7 +20,7 @@ const DENSITY: f32 = 2.75;
 /// A bigger file is no layout.
 const MOST: u64 = 4 << 20;
 /// The custom buttons a preset keeps (`Settings::sanitize`).
-const MOST_BUTTONS: usize = 32;
+const MOST_BUTTONS: usize = Settings::MOST_CUSTOM_BUTTONS;
 
 /// The launcher a layout is from, as its format tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,13 +115,23 @@ pub fn convert(bytes: &[u8], file_name: &str) -> Result<Converted, String> {
     let mut settings = Settings::default_goycontrol();
     settings.custom_buttons = buttons;
     settings.preset_description = format!("Imported from {}", source.name());
+    // Both launchers lay the whole layout out in the room a camera cutout leaves (#1370).
+    settings.fit_cutout = true;
+    // Mojo and Pojav: a tap on the world uses, a hold breaks (their gestures, on by default);
+    // Zalith's are off by default, the world only turning the camera.
+    settings.crosshair_gestures = source != Source::Zalith;
     settings.button_visibility[Control::Move as usize] = match stick {
-        Some([x, y, w, h]) => {
+        Some(Stick {
+            center,
+            side,
+            floating,
+        }) => {
             for row in &mut settings.layouts {
                 let place = &mut row[Control::Move as usize];
-                place.center = [x + w / 2.0, y + h / 2.0];
-                place.size = h;
+                place.center = center;
+                place.size = side;
             }
+            settings.dynamic_joystick = floating;
             1
         }
         None => 2,
@@ -141,9 +151,18 @@ pub fn convert(bytes: &[u8], file_name: &str) -> Result<Converted, String> {
 #[derive(Default)]
 struct Found {
     buttons: Vec<CustomButton>,
-    /// The first joystick, in fractions of the screen.
-    stick: Option<[f32; 4]>,
+    stick: Option<Stick>,
     left_out: usize,
+}
+
+/// A layout's first joystick as the Movement control holds it.
+struct Stick {
+    /// Its ring's centre, in fractions of the screen.
+    center: [f32; 2],
+    /// Its ring's width, a fraction of the screen's height.
+    side: f32,
+    /// It starts where the thumb lands (Mojo's not `absolute`); Zalith's never moves.
+    floating: bool,
 }
 
 impl Found {
@@ -248,27 +267,57 @@ impl Widget {
         place.visible_in_game = self.in_game;
         place.visible_in_menu = self.in_menu;
         place.sanitize();
+        let label = readable(&self.label, &self.keys);
         let mut keys = self.keys.into_iter();
         Some(CustomButton {
             key: keys.next()?,
             second_key: keys.next().unwrap_or_default(),
             third_key: keys.next().unwrap_or_default(),
-            custom_label: readable(&self.label),
+            custom_label: label,
             always_visible: self.in_menu,
             layouts: [place; 3],
         })
     }
 }
 
-/// A button's label as the game shows it: none for one of shapes and arrows only (Mojo's
-/// ▲ ◀ ▼ ▶ ◇ ⬛, Zalith's □), which the game's font does not draw, so the key's name shows.
-fn readable(label: &str) -> String {
+/// A button's label as the game shows it. One of shapes and arrows only (Mojo's ▲ ◀ ▼ ▶ ◇ ⬛,
+/// Zalith's □), which the game's font does not draw, is its key's short name ("W", "Shift"):
+/// the key's full name ("Left Shift") was cut to "Left ..." on a D-pad's button (#1370).
+fn readable(label: &str, keys: &[String]) -> String {
     let shape = |c: char| matches!(c, '\u{2190}'..='\u{21FF}' | '\u{25A0}'..='\u{25FF}' | '\u{2B00}'..='\u{2BFF}');
     let label = label.trim();
     if label.chars().filter(|c| !c.is_whitespace()).all(shape) {
-        return String::new();
+        return keys.first().map(|key| short_key(key)).unwrap_or_default();
     }
     label.chars().take(24).collect()
+}
+
+/// A key's name short enough for a small button: `key.keyboard.left.shift` is "Shift",
+/// `key.keyboard.w` "W", `key.keyboard.space` "Space"; the mouse and the rest as the game
+/// names them (none here: the button's own label).
+fn short_key(key: &str) -> String {
+    let Some(name) = key.strip_prefix("key.keyboard.") else {
+        return String::new();
+    };
+    let name = name
+        .strip_prefix("left.")
+        .or_else(|| name.strip_prefix("right."))
+        .unwrap_or(name);
+    match name {
+        "control" => "Ctrl".into(),
+        "up" => "Up".into(),
+        "down" => "Down".into(),
+        _ => name
+            .split('.')
+            .map(|part| {
+                let mut chars = part.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
 }
 
 /// The keys a button presses, each once, the first three (what a custom button holds).
@@ -282,14 +331,18 @@ fn keys(found: impl IntoIterator<Item = Option<String>>) -> Vec<String> {
     keys
 }
 
-/// A colour a little lighter, as a pressed button shows it.
+/// A colour as a pressed button shows it: under white at 60 of 255, as Mojo lays it over.
 fn pressed(color: u32) -> u32 {
-    let alpha = (color >> 24).max(0x99);
-    let lighter = |shift: u32| {
+    const OVER: u32 = 60;
+    let a = color >> 24;
+    let alpha = OVER + a * (255 - OVER) / 255;
+    let channel = |shift: u32| {
         let c = (color >> shift) & 0xFF;
-        (c + (255 - c) * 2 / 5) << shift
+        // White over the colour, in the colour's own straight alpha.
+        let mixed = (255 * OVER + c * a * (255 - OVER) / 255) / alpha.max(1);
+        mixed.min(255) << shift
     };
-    (alpha << 24) | lighter(16) | lighter(8) | lighter(0)
+    (alpha << 24) | channel(16) | channel(8) | channel(0)
 }
 
 fn num(v: &Value, key: &str) -> Option<f32> {
@@ -355,12 +408,19 @@ fn pojav(layout: &Value, found: &mut Found) {
             found.add(widget.and_then(Widget::button));
         }
     }
-    if let Some([x, y, w, h]) = list(layout, "mJoystickDataList")
+    // The stick is as wide as the rectangle's shorter side, at its bottom (a tall one stands
+    // above it), its ring three quarters of that.
+    if let Some((stick, [x, y, w, h])) = list(layout, "mJoystickDataList")
         .iter()
-        .find_map(|stick| pojav_rect(stick, version, scale))
+        .find_map(|stick| Some((stick, pojav_rect(stick, version, scale)?)))
     {
         let [sw, sh] = SCREEN;
-        found.stick = Some([x / sw, y / sh, w / sw, h / sh]);
+        let side = w.min(h);
+        found.stick = Some(Stick {
+            center: [(x + w / 2.0) / sw, (y + h - side / 2.0) / sh],
+            side: side * 0.75 / sh,
+            floating: !flag(stick, "absolute", false),
+        });
     }
 }
 
@@ -433,11 +493,12 @@ fn pojav_widget(button: &Value, rect: [f32; 4], version: i64) -> Widget {
     };
     Widget {
         rect,
+        // Mojo and Pojav write their buttons' names in capitals.
         label: button
             .get("name")
             .and_then(Value::as_str)
             .unwrap_or_default()
-            .to_owned(),
+            .to_uppercase(),
         keys: keys(
             pojav_keys(button, version)
                 .into_iter()
@@ -470,13 +531,14 @@ fn pojav_color(button: &Value, key: &str) -> Option<u32> {
 /// Alt held with it as flags.
 fn pojav_keys(button: &Value, version: i64) -> Vec<i64> {
     let codes: Vec<i64> = if version < 2 {
+        // The held keys go down before the key itself.
         let held = [("holdShift", 340), ("holdCtrl", 341), ("holdAlt", 342)];
-        std::iter::once(button.get("keycode").and_then(Value::as_i64).unwrap_or(0))
-            .chain(
-                held.into_iter()
-                    .filter(|(name, _)| flag(button, name, false))
-                    .map(|(_, code)| code),
-            )
+        held.into_iter()
+            .filter(|(name, _)| flag(button, name, false))
+            .map(|(_, code)| code)
+            .chain(std::iter::once(
+                button.get("keycode").and_then(Value::as_i64).unwrap_or(0),
+            ))
             .collect()
     } else {
         list(button, "keycodes")
@@ -496,8 +558,9 @@ fn pojav_key(code: i64, version: i64) -> Option<String> {
         -4 => "key.mouse.right",
         -5 => "mouse.virtual.toggle",
         -6 => "key.mouse.middle",
-        -7 => "mouse.scroll.up",
-        -8 => "mouse.scroll.down",
+        // Their "scroll up" turns the wheel down (the next hotbar slot), "scroll down" up.
+        -7 => "mouse.scroll.down",
+        -8 => "mouse.scroll.up",
         // -2 shows and hides the controls, -9 opens the launcher's menu: none here.
         ..0 => return None,
         _ if version >= 9 => return android_key(code),
@@ -510,16 +573,13 @@ fn pojav_key(code: i64, version: i64) -> Option<String> {
 
 /// The layout's visible layers' buttons and first joystick; the layout's name.
 fn zalith(layout: &Value, found: &mut Found) -> Option<String> {
-    // Editor version 1 kept places and percentages out of 1000, not 10000.
-    let tenths = if layout
+    let version = layout
         .get("editorVersion")
         .and_then(Value::as_f64)
-        .is_some_and(|v| v < 2.0)
-    {
-        10.0
-    } else {
-        1.0
-    };
+        .unwrap_or(1.0);
+    // Editor version 1 kept places and percentages out of 1000, not 10000.
+    let tenths = if version < 2.0 { 10.0 } else { 1.0 };
+    let common = version > 10.0;
     let styles = list(layout, "styles");
     for layer in list(layout, "layers") {
         let buttons = list(layer, "normalButtons");
@@ -531,7 +591,7 @@ fn zalith(layout: &Value, found: &mut Found) -> Option<String> {
         let (layer_game, layer_menu) = zalith_shows(layer);
         for button in buttons {
             let (game, menu) = zalith_shows(button);
-            let widget = zalith_widget(button, styles, tenths).map(|mut widget| {
+            let widget = zalith_widget(button, styles, tenths, common).map(|mut widget| {
                 widget.in_game &= game && layer_game;
                 widget.in_menu &= menu && layer_menu;
                 widget
@@ -541,7 +601,7 @@ fn zalith(layout: &Value, found: &mut Found) -> Option<String> {
         if found.stick.is_none()
             && let Some(stick) = list(layer, "joystickButtons").first()
         {
-            found.stick = zalith_stick(stick, tenths);
+            found.stick = zalith_stick(stick);
         }
     }
     layout
@@ -566,7 +626,7 @@ fn zalith_text(text: &Value) -> Option<String> {
     }
 }
 
-fn zalith_widget(button: &Value, styles: &[Value], tenths: f32) -> Option<Widget> {
+fn zalith_widget(button: &Value, styles: &[Value], tenths: f32, common: bool) -> Option<Widget> {
     let label = button.get("text").and_then(zalith_text).unwrap_or_default();
     let [w, h] = zalith_size(button.get("buttonSize")?, &label, tenths)?;
     let [x, y] = zalith_position(button.get("position")?, [w, h], tenths)?;
@@ -579,7 +639,8 @@ fn zalith_widget(button: &Value, styles: &[Value], tenths: f32) -> Option<Widget
                 .find(|s| s.get("uuid").and_then(Value::as_str) == Some(id))
         })
         .and_then(|s| {
-            if flag(s, "commonStyle", true) {
+            // Files of editor version 10 and older had no common style.
+            if common && flag(s, "commonStyle", true) {
                 s.get("lightStyle")
             } else {
                 // The game's touch controls are dark.
@@ -596,7 +657,12 @@ fn zalith_widget(button: &Value, styles: &[Value], tenths: f32) -> Option<Widget
                 fill,
                 stroke,
                 num(s, "borderWidth").unwrap_or(0.0),
-                s.get("borderRadius").map_or(0.0, zalith_radius),
+                s.get("borderRadius")
+                    .map_or(0.0, zalith_radius)
+                    .clamp(0.0, 50.0)
+                    / 100.0
+                    * w.min(h)
+                    / DENSITY,
                 zalith_color(s, "pressedBackgroundColor").unwrap_or_else(|| pressed(fill)),
                 zalith_color(s, "pressedBorderColor").unwrap_or(stroke),
             )
@@ -635,9 +701,10 @@ fn zalith_size(size: &Value, label: &str, tenths: f32) -> Option<[f32; 2]> {
             num(size, "widthPercentage")? * tenths / 10000.0 * side("widthReference"),
             num(size, "heightPercentage")? * tenths / 10000.0 * side("heightReference"),
         ],
+        // Its text alone, at 16 sp (a character about 0.55 of that wide, a line 1.1 high).
         Some("wrap_content") => [
-            (label.chars().count() as f32 * 8.0 + 24.0).max(40.0) * DENSITY,
-            40.0 * DENSITY,
+            (label.chars().count().max(1) as f32 * 16.0 * 0.55) * DENSITY,
+            16.0 * 1.1 * DENSITY,
         ],
         _ => [
             num(size, "widthDp").unwrap_or(50.0) * DENSITY,
@@ -656,19 +723,23 @@ fn zalith_position(position: &Value, [w, h]: [f32; 2], tenths: f32) -> Option<[f
     ])
 }
 
-/// A joystick, square, in fractions of the screen.
-fn zalith_stick(stick: &Value, tenths: f32) -> Option<[f32; 4]> {
+/// A joystick, square and fixed. Editor version 1 kept its place and size as they are now.
+fn zalith_stick(stick: &Value) -> Option<Stick> {
     let [sw, sh] = SCREEN;
     let side = match stick.get("sizeType").and_then(Value::as_str) {
-        Some("dp") => num(stick, "sizeDp").unwrap_or(200.0) * DENSITY,
-        _ => num(stick, "sizePercentage").unwrap_or(2500.0) * tenths / 10000.0 * sh,
+        Some("dp") => num(stick, "sizeDp").unwrap_or(200.0).max(20.0) * DENSITY,
+        _ => num(stick, "sizePercentage").unwrap_or(2500.0).max(2000.0) / 10000.0 * sh,
     };
-    let [x, y] = zalith_position(stick.get("position")?, [side, side], tenths)?;
-    Some([x / sw, y / sh, side / sw, side / sh])
+    let [x, y] = zalith_position(stick.get("position")?, [side, side], 1.0)?;
+    Some(Stick {
+        center: [(x + side / 2.0) / sw, (y + side / 2.0) / sh],
+        side: side / sh,
+        floating: false,
+    })
 }
 
-/// A style's corners as one radius, in dp: each corner may have its own there (the default
-/// layout's D-pad rounds only its outer ones), a custom button one for all.
+/// A style's corners as one, in percent of the button's shorter side (50 rounds it all along):
+/// each corner may have its own there (the default layout's D-pad rounds only its outer ones).
 fn zalith_radius(radius: &Value) -> f32 {
     let corners: Vec<f32> = ["topStart", "topEnd", "bottomEnd", "bottomStart"]
         .into_iter()
@@ -696,9 +767,11 @@ fn zalith_color(style: &Value, key: &str) -> Option<u32> {
 /// the keyboard (switching layers and sending chat have no match).
 fn zalith_event(event: &Value) -> Option<String> {
     let key = event.get("key")?.as_str()?;
-    match event.get("type")?.as_str()? {
-        "key" => glfw_named(key),
-        "launcher_event" => {
+    let kind = event.get("type")?.as_str()?;
+    match kind {
+        "key" if !key.starts_with("GLFW_MOUSE_") => glfw_named(key),
+        // A mouse button may be a key event too.
+        "key" | "launcher_event" => {
             let own = match key {
                 "GLFW_MOUSE_BUTTON_LEFT" | "GLFW_MOUSE_BUTTON_1" => "key.mouse.left",
                 "GLFW_MOUSE_BUTTON_RIGHT" | "GLFW_MOUSE_BUTTON_2" => "key.mouse.right",

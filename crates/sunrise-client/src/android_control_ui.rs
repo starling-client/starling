@@ -8178,7 +8178,13 @@ pub fn touch_hud_editor(
                         }
                         3 => {
                             // + Add Button (supported in BOTH MCPE and GoyControl modes!)
-                            if tc.settings.custom_buttons.len() < 32 {
+                            let most = crate::android_controls::Settings::MOST_CUSTOM_BUTTONS;
+                            if tc.settings.custom_buttons.len() >= most {
+                                // It did nothing at all here before (#1367).
+                                ed.status_msg = Some(format!(
+                                    "A layout holds {most} buttons at most: remove one first."
+                                ));
+                            } else {
                                 push_undo_snapshot(&mut ed, &tc.settings);
                                 let idx = tc.settings.custom_buttons.len();
                                 let is_goy = tc.settings.control_style == ControlStyle::GoyControl;

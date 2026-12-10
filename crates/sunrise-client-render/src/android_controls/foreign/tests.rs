@@ -101,7 +101,7 @@ fn a_mojo_layout_keeps_its_buttons_where_they_were() {
     assert_eq!(place.stroke_color, 0xFFFF_FFFF);
     assert_eq!(place.shape, 0);
 
-    let jump = button(&converted, "Jump");
+    let jump = button(&converted, "JUMP");
     assert_eq!(jump.key, "key.keyboard.space");
     let place = jump.layouts[0];
     assert!(
@@ -113,7 +113,7 @@ fn a_mojo_layout_keeps_its_buttons_where_they_were() {
     assert!(place.passthrough);
     assert!(near(place.opacity, 0.8));
 
-    let keyboard = button(&converted, "Keyboard");
+    let keyboard = button(&converted, "KEYBOARD");
     assert_eq!(keyboard.key, "mouse.keyboard");
     assert!(keyboard.layouts[0].visible_in_menu);
 }
@@ -135,7 +135,7 @@ fn a_pojav_layout_opens_its_drawers_and_moves_the_stick() {
     let converted = convert(layout.as_bytes(), "pvp").unwrap();
     assert_eq!(converted.source, Source::Pojav);
     assert_eq!(converted.left_out, 0);
-    let sneak = button(&converted, "Sneak");
+    let sneak = button(&converted, "SNEAK");
     assert_eq!(sneak.key, "key.keyboard.left.shift");
     assert!(sneak.layouts[0].toggleable);
     let one = button(&converted, "1").layouts[0];
@@ -168,7 +168,11 @@ fn a_pojav_layout_opens_its_drawers_and_moves_the_stick() {
         stick.center[1],
         (1080.0 - 440.0 - 5.0 + 220.0) / 1080.0
     ));
-    assert!(near(stick.size, 440.0 / 1080.0));
+    // Its ring is three quarters of the square; it starts where the thumb lands.
+    assert!(near(stick.size, 0.75 * 440.0 / 1080.0));
+    assert!(converted.settings.dynamic_joystick);
+    // A tap on the world uses, a hold breaks, as in Pojav; the layout keeps out of a cutout whole.
+    assert!(converted.settings.crosshair_gestures && converted.settings.fit_cutout);
 }
 
 #[test]
@@ -177,9 +181,10 @@ fn a_first_version_controlmap_holds_its_keys_and_px() {
         {"name": "Sprint", "keycode": 341, "holdShift": true, "x": 100, "y": 200,
          "width": 120, "height": 120, "transparency": 40, "isRound": true}]}"#;
     let converted = convert(layout.as_bytes(), "old").unwrap();
-    let sprint = button(&converted, "Sprint");
-    assert_eq!(sprint.key, "key.keyboard.left.control");
-    assert_eq!(sprint.second_key, "key.keyboard.left.shift");
+    let sprint = button(&converted, "SPRINT");
+    // Shift held, then the key.
+    assert_eq!(sprint.key, "key.keyboard.left.shift");
+    assert_eq!(sprint.second_key, "key.keyboard.left.control");
     let place = sprint.layouts[0];
     assert!(near(place.opacity, 0.6));
     assert_eq!(place.button_color, 0x4D00_0000);
@@ -263,6 +268,9 @@ fn a_zalith_layout_keeps_its_styles_and_leaves_out_what_has_no_match() {
         ((2400.0 - side) * 0.05 + side / 2.0) / 2400.0
     ));
     assert!(near(stick.size, 0.3));
+    // Zalith's stick stays where it is, and its world only turns the camera.
+    assert!(!converted.settings.dynamic_joystick);
+    assert!(!converted.settings.crosshair_gestures);
 }
 
 #[test]
@@ -283,11 +291,19 @@ fn mojos_bundled_layout_shape_shows_every_button_by_its_key() {
     assert_eq!(converted.left_out, 1);
     let up = &converted.settings.custom_buttons[0];
     assert_eq!(up.key, "key.keyboard.w");
-    assert_eq!(up.custom_label, "", "the arrow gives way to the key's name");
+    assert_eq!(
+        up.custom_label, "W",
+        "the arrow gives way to the key's short name"
+    );
     assert!(up.layouts[0].visible_in_game && up.layouts[0].visible_in_menu);
-    assert_eq!(readable(" ⬛ "), "");
-    assert_eq!(readable("□"), "");
-    assert_eq!(readable("Jump ▲"), "Jump ▲");
+    let keys = |key: &str| vec![key.to_owned()];
+    // #1370: the D-pad's middle button showed "Left ...".
+    assert_eq!(readable("◇", &keys("key.keyboard.left.shift")), "Shift");
+    assert_eq!(readable(" ⬛ ", &keys("key.keyboard.space")), "Space");
+    assert_eq!(readable("□", &keys("key.keyboard.right.control")), "Ctrl");
+    assert_eq!(readable("▶", &keys("key.keyboard.page.down")), "Page Down");
+    assert_eq!(readable("▲", &keys("key.mouse.left")), "");
+    assert_eq!(readable("Jump ▲", &keys("key.keyboard.space")), "Jump ▲");
 }
 
 #[test]
@@ -399,4 +415,119 @@ fn positions_are_worked_out_as_the_controlmap_does() {
     assert_eq!(expression("2 *", &[]), None);
     assert_eq!(expression("unknown(1)", &[]), None);
     assert_eq!(expression("1 / 0", &[]), None);
+}
+
+/// Every layout in the folder STARLING_LAYOUTS converted, each dumped beside it as
+/// `<file>.ours.json` (its buttons where the preset puts them), to draw and compare by hand.
+#[test]
+#[ignore]
+fn dump_a_folder_of_layouts() {
+    let Some(dir) = std::env::var_os("STARLING_LAYOUTS") else {
+        return;
+    };
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".json") || name.ends_with(".ours.json") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let dump = match convert(&bytes, &stem) {
+            Err(e) => serde_json::json!({ "error": e }),
+            Ok(c) => {
+                let buttons: Vec<Value> = c
+                    .settings
+                    .custom_buttons
+                    .iter()
+                    .map(|b| {
+                        let p = &b.layouts[0];
+                        serde_json::json!({
+                            "label": b.label(), "keys": b.active_tokens(),
+                            "center": p.center, "size": p.size,
+                            "w": p.width_ratio * p.size, "h": p.height_ratio * p.size,
+                            "opacity": p.opacity, "fill": p.button_color, "stroke": p.stroke_color,
+                            "shape": p.shape, "in_game": p.visible_in_game, "in_menu": p.visible_in_menu,
+                            "toggle": p.toggleable, "swipe": p.swipeable, "pass": p.passthrough,
+                        })
+                    })
+                    .collect();
+                let mv = &c.settings.layouts[0][Control::Move as usize];
+                serde_json::json!({
+                    "source": c.source.name(), "name": c.name, "left_out": c.left_out,
+                    "move_visible": c.settings.button_visibility[Control::Move as usize],
+                    "move": { "center": mv.center, "size": mv.size },
+                    "buttons": buttons,
+                })
+            }
+        };
+        std::fs::write(
+            path.with_file_name(format!("{stem}.ours.json")),
+            serde_json::to_string_pretty(&dump).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn mojo_scrolls_the_way_it_says_and_zalith_presses_mouse_keys() {
+    // Mojo's "scroll up" turns the wheel down: the next hotbar slot.
+    assert_eq!(pojav_key(-7, 4).as_deref(), Some("mouse.scroll.down"));
+    assert_eq!(pojav_key(-8, 9).as_deref(), Some("mouse.scroll.up"));
+    let event = |kind: &str, key: &str| serde_json::json!({"type": kind, "key": key});
+    assert_eq!(
+        zalith_event(&event("key", "GLFW_MOUSE_BUTTON_RIGHT")).as_deref(),
+        Some("key.mouse.right")
+    );
+    assert_eq!(
+        zalith_event(&event("key", "GLFW_KEY_E")).as_deref(),
+        Some("key.keyboard.e")
+    );
+    assert_eq!(zalith_event(&event("send_text", "hi")), None);
+}
+
+#[test]
+fn a_mojo_stick_stands_at_the_bottom_of_its_rectangle_and_stays_if_absolute() {
+    let layout = r#"{"version": 9, "scaledAt": 100,
+      "mControlDataList": [{"name": "E", "keycodes": [33, 0, 0, 0], "dynamicX": "${right}",
+                            "dynamicY": "${margin}", "width": 50, "height": 50}],
+      "mJoystickDataList": [{"dynamicX": "0", "dynamicY": "0", "width": 100, "height": 200,
+                             "absolute": true}]}"#;
+    let converted = convert(layout.as_bytes(), "tall").unwrap();
+    let stick = converted.settings.layouts[0][Control::Move as usize];
+    // 100 x 200 dp is 275 x 550 px: a 275 px stick at its bottom, its ring 206 px.
+    assert!(near(stick.center[0], 137.5 / 2400.0), "{:?}", stick.center);
+    assert!(
+        near(stick.center[1], (550.0 - 137.5) / 1080.0),
+        "{:?}",
+        stick.center
+    );
+    assert!(near(stick.size, 0.75 * 275.0 / 1080.0));
+    assert!(!converted.settings.dynamic_joystick);
+}
+
+#[test]
+fn a_zalith_corner_is_a_share_of_the_shorter_side() {
+    // 40 % of a 149 px button's height is 60 px, not 40 dp (110 px), a pill.
+    let layout = r#"{"layers": [{"normalButtons": [
+        {"text": {"default": "E"}, "position": {"x": 5000, "y": 5000}, "buttonStyle": "s",
+         "buttonSize": {"type": "dp", "widthDp": 80, "heightDp": 54.2},
+         "clickEvents": [{"type": "key", "key": "GLFW_KEY_E"}]}]}],
+      "styles": [{"uuid": "s", "lightStyle": {"borderRadius":
+         {"topStart": 40, "topEnd": 40, "bottomEnd": 40, "bottomStart": 40}}}],
+      "editorVersion": 12}"#;
+    let converted = convert(layout.as_bytes(), "round").unwrap();
+    let place = button(&converted, "E").layouts[0];
+    assert_eq!(place.shape, 0, "rounded corners, not a pill");
+    assert!((place.roundness * DENSITY - 0.4 * 54.2 * DENSITY).abs() < 1.0);
+}
+
+#[test]
+fn a_pressed_button_is_under_white_at_60() {
+    // Mojo's 30 % black under white at 60 of 255.
+    let p = pressed(0x4D00_0000);
+    assert_eq!(p >> 24, 60 + 0x4D * 195 / 255);
+    assert!((p & 0xFF) > 100, "{p:08X}");
+    // An opaque colour keeps its alpha and lightens.
+    assert_eq!(pressed(0xFF00_0000) >> 24, 0xFF);
 }

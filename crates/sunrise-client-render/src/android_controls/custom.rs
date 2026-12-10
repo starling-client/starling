@@ -261,7 +261,12 @@ impl TouchControls {
     /// the saved layout stays as it is.
     pub(super) fn keep_clear(&self, mut p: Placement) -> Placement {
         if self.settings.avoid_cutout && self.safe != [0.0; 4] {
-            let [dx, dy] = layout::safe_shift(p.rect(self.aspect()), self.safe);
+            let rect = p.rect(self.aspect());
+            let [dx, dy] = if self.settings.fit_cutout {
+                layout::safe_fit(rect, self.safe)
+            } else {
+                layout::safe_shift(rect, self.safe)
+            };
             p.center[0] += dx;
             p.center[1] += dy;
         }

@@ -544,6 +544,12 @@ pub struct Settings {
     /// The controls and the chat keep out of the camera cutout's strip (#166).
     #[serde(default = "default_true")]
     pub avoid_cutout: bool,
+    /// With `avoid_cutout`, the whole layout is drawn in the room the cutout leaves, every
+    /// control moved as one, as MojoLauncher and Zalith Launcher 2 lay theirs out: an imported
+    /// layout keeps its buttons apart (`foreign`). Pushing only what reaches into the strip put
+    /// a Pojav D-pad's left arrow on its middle button (#1370).
+    #[serde(default)]
+    pub fit_cutout: bool,
     #[serde(deserialize_with = "deserialize_visibility")]
     pub button_visibility: [u8; 14],
     pub horizontal_margin: f32,
@@ -694,6 +700,7 @@ impl Default for Settings {
             ui_vibrate: false,
             show_control_hub: true,
             avoid_cutout: true,
+            fit_cutout: false,
             button_visibility: [0; 14],
             horizontal_margin: 0.0,
             vertical_margin: 0.0,
@@ -719,6 +726,10 @@ impl Settings {
     }
 
     /// Protected factory Default layout for GoyControl.
+    /// The custom buttons a preset keeps. 32 left out dozens of an imported Pojav or Zalith
+    /// layout's buttons, and Add did nothing past it (#1367).
+    pub const MOST_CUSTOM_BUTTONS: usize = 64;
+
     pub fn default_goycontrol() -> Self {
         let mut s = Self {
             control_style: ControlStyle::GoyControl,
@@ -918,7 +929,7 @@ impl Settings {
         } else {
             32.0
         };
-        self.custom_buttons.truncate(32);
+        self.custom_buttons.truncate(Self::MOST_CUSTOM_BUTTONS);
         for button in &mut self.custom_buttons {
             if button.key.is_empty() {
                 button.key = "key.keyboard.unknown".into();
@@ -2067,6 +2078,18 @@ pub fn safe_shift([x, y, w, h]: [f32; 4], safe: [f32; 4]) -> [f32; 2] {
     [axis(x, w, safe[0], safe[2]), axis(y, h, safe[1], safe[3])]
 }
 
+/// How far `rect` (x, y, w, h as fractions of the surface) moves when the whole layout is drawn
+/// in the room the `safe` insets leave (`Settings::fit_cutout`), as MojoLauncher lays a layout
+/// out in that room: what sits in the first half keeps its distance from the room's near edge,
+/// the rest from its far edge. Controls side by side move together and keep their gaps; scaled
+/// into the room instead, a D-pad's gaps of 2 dp closed and its buttons overlapped.
+pub fn safe_fit([x, y, w, h]: [f32; 4], safe: [f32; 4]) -> [f32; 2] {
+    let axis = |start: f32, size: f32, low: f32, high: f32| {
+        if start + size / 2.0 < 0.5 { low } else { -high }
+    };
+    [axis(x, w, safe[0], safe[2]), axis(y, h, safe[1], safe[3])]
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2494,6 +2517,26 @@ mod tests {
         let shift = safe_shift([0.92, 0.9, 0.06, 0.1], [0.0, 0.0, 0.05, 0.05]);
         assert!((shift[0] + 0.03).abs() < 1e-6, "{shift:?}");
         assert!((shift[1] + 0.05).abs() < 1e-6, "{shift:?}");
+    }
+
+    #[test]
+    fn a_layout_fit_in_the_room_keeps_its_buttons_apart() {
+        // #1370: a Pojav D-pad on a phone with a 5 % cutout on the left. Pushed one by one,
+        // the left arrow landed on the middle button; fit as a whole, they stay apart.
+        let safe = [0.05, 0.0, 0.0, 0.0];
+        let left = [0.002, 0.6, 0.057, 0.127];
+        let middle = [0.061, 0.6, 0.057, 0.127];
+        let [lx, _] = safe_fit(left, safe);
+        let [mx, _] = safe_fit(middle, safe);
+        assert!(left[0] + lx >= 0.05 - 1e-6, "out of the strip");
+        assert!(
+            left[0] + lx + left[2] <= middle[0] + mx + 1e-6,
+            "still apart"
+        );
+        // The far edge stays where it was, and with no inset nothing moves.
+        let right = [1.0 - 0.06, 0.1, 0.06, 0.1];
+        assert!(safe_fit(right, safe)[0].abs() < 1e-6);
+        assert_eq!(safe_fit(middle, [0.0; 4]), [0.0, 0.0]);
     }
 
     #[test]
