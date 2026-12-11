@@ -626,7 +626,7 @@ impl Cache {
     }
     fn corner(&mut self, atlas: &HudAtlas, r: u16, thickness: u16) -> Option<Rect> {
         // Cap rasterized corner resolution to 56px so large circles (e.g. joysticks)
-        // never overflow the 1024x512 UI text atlas shelf.
+        // never overflow the UI text atlas shelf.
         let capped_r = r.clamp(1, 56);
         let scaled_t = if thickness == 0 {
             0
@@ -2723,10 +2723,10 @@ mod tests {
     #[test]
     fn the_boot_atlas_holds_the_run_time_glyph_region_without_a_pack() {
         let atlas = HudAtlas::boot();
-        assert_eq!((atlas.width, atlas.height), (1024, 1024));
+        assert_eq!((atlas.width, atlas.height), (2048, 1536));
         assert_eq!(
             atlas.sprites["sunrise/ui-text"].texels((atlas.width, atlas.height)),
-            (1024, 512)
+            (2048, 1024)
         );
         assert_eq!(
             atlas.sprites["sunrise/white"].texels((atlas.width, atlas.height)),

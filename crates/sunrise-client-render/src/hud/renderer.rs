@@ -4,6 +4,21 @@ use crate::gfx::{
     map_pages,
 };
 
+/// HUD batches whose atlas patches went to the GPU, on any renderer.
+static PATCHED_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many HUD batches have had their atlas patches staged. A run-time atlas region that ran
+/// out of room may start over once this moves past the count it filled up at: by then the quads
+/// that sample its old pixels are drawn, and new pixels over them can't show in their place.
+pub fn patched_frames() -> u64 {
+    PATCHED_FRAMES.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// One more HUD batch's atlas patches staged ([`patched_frames`]).
+pub fn frame_patched() {
+    PATCHED_FRAMES.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
 pub struct HudRenderer {
     pub(super) atlas_pages: Vec<Option<AtlasPageGpu>>,
     pub(super) pictures: HashMap<u64, (Arc<pictures::Picture>, wgpu::BindGroup)>,
@@ -537,6 +552,7 @@ impl HudRenderer {
         encoder: &mut wgpu::CommandEncoder,
         batch: &HudBatch,
     ) {
+        frame_patched();
         if let Some(texture) = &self.atlas_texture {
             for p in &batch.patches {
                 if p.x.saturating_add(p.width) <= texture.width()

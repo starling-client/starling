@@ -712,8 +712,11 @@ impl HudAtlas {
     /// transparent black. Nothing from a pack: the boot screen draws with
     /// the theme's bundled faces, so the font here has no sheets to read.
     pub fn boot() -> Self {
-        let (width, height) = (1024, 1024);
-        let text_rows = 512;
+        // The run-time text region is as big as a pack's atlas gives it (`sunrise/ui-text`,
+        // 2048x1024): the launcher draws with this atlas until the game's resources are
+        // prepared, and a long description with its screenshots filled half of that.
+        let (width, height) = (2048, 1536);
+        let text_rows = 1024;
         let glyph_top = text_rows + 9;
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         // The white sprite the fills and the font's underline pass sample.

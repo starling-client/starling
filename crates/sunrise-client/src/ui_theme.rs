@@ -203,6 +203,9 @@ struct Cache {
     pending: Vec<crate::font::Patch>,
     /// The atlas the entries were uploaded to (a new atlas starts over).
     atlas: usize,
+    /// [`crate::hud::patched_frames`] when the region ran out of room: it starts over once that
+    /// count has moved on, not in the middle of the batch that filled it.
+    full_at: Option<u64>,
 }
 thread_local! {
     static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) };
@@ -223,12 +226,27 @@ fn with_cache<R>(atlas: &HudAtlas, f: impl FnOnce(&mut Cache) -> R) -> R {
             generation: 0,
             pending: Vec::new(),
             atlas: id,
+            full_at: None,
         });
         if cache.atlas != id {
             cache.atlas = id;
             cache.entries.clear();
             cache.shelf = (0, 0, 0);
             cache.pending.clear();
+            cache.full_at = None;
+        }
+        // The batch that filled the region is drawn: its quads no longer read the pixels the
+        // start over gives out again. Done before any lookup, so no quad of the new batch keeps
+        // an old rect. Starting over in the middle of a batch turned a long description's text
+        // and screenshots into each other's pixels while it scrolled.
+        if cache
+            .full_at
+            .is_some_and(|at| crate::hud::patched_frames() != at)
+        {
+            cache.entries.clear();
+            cache.shelf = (0, 0, 0);
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.full_at = None;
         }
         f(cache)
     })
@@ -245,11 +263,17 @@ impl Cache {
     fn region(atlas: &HudAtlas) -> Option<Rect> {
         atlas.sprites.get("sunrise/ui-text").copied()
     }
-    /// Reserve `w x h` pixels; on overflow forget everything and start over. What could never
-    /// fit is refused without forgetting: starting over would not make room for it.
+    /// Reserve `w x h` pixels. On overflow nothing more is placed until the batch being built is
+    /// drawn, then everything is forgotten and placed again from the start (`with_cache`): the
+    /// batch's quads already hold rects into the region, and pixels placed over them now would
+    /// be uploaded before those quads draw. What could never fit is refused without forgetting:
+    /// starting over would not make room for it.
     fn place(&mut self, atlas: &HudAtlas, w: u32, h: u32) -> Option<(u32, u32, Rect)> {
         let region = Self::region(atlas)?;
         if w > region.w || h > region.h {
+            return None;
+        }
+        if self.full_at.is_some() {
             return None;
         }
         let (mut x, mut y, mut row) = self.shelf;
@@ -259,9 +283,7 @@ impl Cache {
             row = 0;
         }
         if y + h > region.h || w > region.w {
-            self.entries.clear();
-            self.shelf = (0, 0, 0);
-            self.generation = self.generation.wrapping_add(1);
+            self.full_at = Some(crate::hud::patched_frames());
             return None;
         }
         self.shelf = (x + w + 1, y, row.max(h));
@@ -920,12 +942,60 @@ mod tests {
     }
 
     #[test]
+    fn a_full_region_starts_over_only_once_the_batch_that_filled_it_is_drawn() {
+        reset_atlas();
+        let atlas = HudAtlas::boot();
+        let (w, _) = atlas.sprites["sunrise/ui-text"].texels((atlas.width, atlas.height));
+        let kept = Key::Corner(1, false);
+        let at = crate::hud::patched_frames();
+        let (first, refused, full_at, entries) = with_cache(&atlas, |c| {
+            c.entries.insert(
+                kept,
+                Cached {
+                    rect: None,
+                    left: 0.0,
+                    top: 0.0,
+                },
+            );
+            let first = c.place(&atlas, w - 1, 64).map(|(x, y, _)| (x, y));
+            for _ in 0..64 {
+                if c.place(&atlas, w - 1, 64).is_none() {
+                    break;
+                }
+            }
+            // Full: even a glyph that would fit a fresh region waits for the batch to draw.
+            let refused = c.place(&atlas, 8, 8).is_none();
+            (first, refused, c.full_at, c.entries.len())
+        });
+        assert_eq!(first, Some((0, 0)));
+        assert!(refused);
+        // Another test's frame may have been drawn meanwhile; without one, nothing started over.
+        if crate::hud::patched_frames() == at {
+            assert_eq!(full_at, Some(at));
+            assert_eq!(entries, 1, "the batch's glyphs keep their rects");
+        }
+        crate::hud::frame_patched();
+        let (full_at, empty, again) = with_cache(&atlas, |c| {
+            let empty = c.entries.is_empty();
+            (
+                c.full_at,
+                empty,
+                c.place(&atlas, 8, 8).map(|(x, y, _)| (x, y)),
+            )
+        });
+        assert_eq!(full_at, None);
+        assert!(empty, "the next batch places everything again");
+        assert_eq!(again, Some((0, 0)));
+        reset_atlas();
+    }
+
+    #[test]
     fn the_boot_atlas_holds_the_run_time_glyph_region_without_a_pack() {
         let atlas = HudAtlas::boot();
-        assert_eq!((atlas.width, atlas.height), (1024, 1024));
+        assert_eq!((atlas.width, atlas.height), (2048, 1536));
         assert_eq!(
             atlas.sprites["sunrise/ui-text"].texels((atlas.width, atlas.height)),
-            (1024, 512)
+            (2048, 1024)
         );
         assert_eq!(
             atlas.sprites["sunrise/white"].texels((atlas.width, atlas.height)),
