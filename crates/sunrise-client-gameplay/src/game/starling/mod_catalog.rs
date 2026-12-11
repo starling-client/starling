@@ -73,7 +73,7 @@ enum Act {
     Install(usize),
     /// Installs the row's project again, at the version an install takes now.
     Update(usize),
-    /// Turns the automatic updates of content mods on or off.
+    /// Turns the automatic updates of registry mods (content and native) on or off.
     AutoUpdate,
     /// Asks to remove the row's project.
     Remove(usize),
@@ -96,6 +96,8 @@ struct Shared {
     updates: HashSet<String>,
     /// What the start's automatic update did, for the screen to say (once).
     auto_report: Option<Vec<String>>,
+    /// The start's automatic update put new versions of native mods in: Compile is offered (once).
+    auto_natives: bool,
 }
 
 #[derive(Default)]
@@ -235,10 +237,10 @@ fn loading_line(shelf: Shelf, first: bool) -> String {
     }
 }
 
-/// The file whose presence in the game folder turns the automatic updates of content mods off.
+/// The file whose presence in the game folder turns the automatic updates of registry mods off.
 const AUTO_UPDATES_OFF: &str = "mod-browser/auto-update.off";
 
-/// Whether content mods from the registry update by themselves at each start (on unless the
+/// Whether mods from the registry update by themselves at each start (on unless the
 /// player turned it off on the Mods shelf).
 fn auto_updates_on(home: &std::path::Path) -> bool {
     !home.join(AUTO_UPDATES_OFF).exists()
@@ -974,9 +976,23 @@ impl crate::game::ClientGame<'_> {
     }
 
     /// Once a start, unless turned off: the content mods installed from the registry move to their
-    /// newest version for this game (Sunrise's automatic updates; a native mod only when the
-    /// player taps Update, then Compile), on a thread. A new version plays from the next start.
+    /// newest version for this game (Sunrise's automatic updates), and the native ones to the
+    /// newest the store built for this game (`starling_catalog::update_native_mods`), on a thread.
+    /// A new content mod plays from the next start; new native ones once compiled, which is
+    /// offered.
     fn catalog_auto_update(&mut self) {
+        let natives = std::mem::take(
+            &mut self
+                .client
+                .catalog
+                .shared
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .auto_natives,
+        );
+        if natives {
+            self.list_new_native_mods();
+        }
         if let Some(lines) = self
             .client
             .catalog
@@ -1005,16 +1021,20 @@ impl crate::game::ClientGame<'_> {
         if !auto_updates_on(&home) {
             return;
         }
+        // A native mod updates to the newest version the store built for this APK's build.
+        let _ = starling_catalog::browser::sunrise::BUILT
+            .set(sunrise_client::starling_store::built_here);
         let shared = self.client.catalog.shared.clone();
         let _ = std::thread::Builder::new()
             .name("catalog auto update".into())
             .spawn(move || {
                 starling_catalog::set_game_home(home.clone());
-                let lines = starling_catalog::update_content_mods(&home);
-                shared
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .auto_report = Some(lines);
+                let mut lines = starling_catalog::update_content_mods(&home);
+                let (native_lines, natives) = starling_catalog::update_native_mods(&home);
+                lines.extend(native_lines);
+                let mut s = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                s.auto_report = Some(lines);
+                s.auto_natives = natives;
             });
     }
 

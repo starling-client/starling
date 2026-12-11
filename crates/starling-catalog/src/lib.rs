@@ -324,6 +324,75 @@ pub fn update_content_mods(home: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The native mods installed from the registry, each moved to the newest version the store built for
+/// this game (`browser::sunrise::BUILT`), as the catalog's Update does: a version the store built
+/// compiles against this game, and the next Compile takes its library from the store. One the store
+/// hasn't built (made for a newer Starling, or not built yet) is not taken. Sunrise's automatic updates
+/// never touch native mods (they update when the player asks), so a player stayed on a version that no
+/// longer compiled after its author published one that does (Jade 26.3.9 on 0.9.2, 2026-12-11).
+/// The lines to tell the player, and whether any mod was updated (the game then offers a Compile).
+pub fn update_native_mods(home: &Path) -> (Vec<String>, bool) {
+    let built = match browser::sunrise::BUILT.get() {
+        Some(built) => built(),
+        None => return (Vec::new(), false),
+    };
+    if built.is_empty() || browser::sunrise::auto::in_pack(home) {
+        return (Vec::new(), false);
+    }
+    let natives: Vec<Entry> = Installed::load(home)
+        .entries
+        .into_iter()
+        .filter(|entry| entry.source == SourceId::Sunrise && home.join(&entry.file).exists())
+        .filter(|entry| entry.file.starts_with(native_mods::INSTALLED))
+        .collect();
+    if natives.is_empty() {
+        return (Vec::new(), false);
+    }
+    let Ok(index) = browser::sunrise::index() else {
+        return (Vec::new(), false);
+    };
+    let (mut updated, mut failed) = (Vec::new(), Vec::new());
+    for entry in natives {
+        let Some(p) = index.project(&entry.project) else {
+            continue;
+        };
+        if p.kind != sunrise_mod_package::index::Kind::NativeMod {
+            continue;
+        }
+        let Some(now) = p.versions.iter().position(|v| v.version == entry.version) else {
+            continue;
+        };
+        // Versions are newest first: the newest the store built, if it is newer than the installed one.
+        let Some((next, target)) = p.versions.iter().enumerate().find(|(_, v)| {
+            v.game == GAME
+                && index.revoked(&p.id, &v.file.sha256).is_none()
+                && built.contains(&v.file.sha256)
+        }) else {
+            continue;
+        };
+        if next >= now {
+            continue;
+        }
+        let done = Registry
+            .project(&p.id)
+            .and_then(|project| install(&project, false, home, &|_, _| {}));
+        match done {
+            Ok(_) => updated.push(format!("{} {}", p.name, target.version)),
+            Err(e) => failed.push(format!("{} wasn't updated: {e}", p.name)),
+        }
+    }
+    let any = !updated.is_empty();
+    let mut lines = Vec::new();
+    if any {
+        lines.push(format!(
+            "Native mods updated: {}. Compile to play them.",
+            updated.join(", ")
+        ));
+    }
+    lines.extend(failed);
+    (lines, any)
+}
+
 /// The folders mods are in: content mods, and native ones waiting for a compile.
 const MOD_FOLDERS: [&str; 2] = [browser::java::MODS_DIR, native_mods::INSTALLED];
 
