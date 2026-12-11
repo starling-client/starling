@@ -1345,11 +1345,17 @@ impl crate::game::ClientGame<'_> {
 
     /// Another launcher's layout the imports just made the GoyControl preset `preset` of: the
     /// controls take it as the presets window does, switching from MCPE's first.
+    ///
+    /// The file comes in whatever screen is up, Options among them (#1376): Options' copy of the
+    /// touch settings follows, or closing Options put the copy it opened with (the protected
+    /// Default) back over the imported preset and wrote it.
     pub(super) fn touch_layout_imported(&mut self, preset: &std::path::Path) {
         use sunrise_client::android_controls::ControlStyle;
         let Some(id) = preset.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
             return;
         };
+        // Before the first frame's controls: their start copies Options' settings over them.
+        self.mobile_init();
         let home = std::path::Path::new(".");
         self.android_release_touch_keys(true);
         self.client.mobile.controls.clear();
@@ -1372,6 +1378,7 @@ impl crate::game::ClientGame<'_> {
             .ui
             .refresh_presets_cache(ControlStyle::GoyControl);
         self.android_sync_pointer();
+        self.client.settings.touch = self.client.mobile.controls.settings.clone();
     }
 
     /// State-driven Virtual Mouse visibility synchronization across MCPE and GoyControl.
