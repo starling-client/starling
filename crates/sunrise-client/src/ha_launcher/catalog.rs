@@ -77,6 +77,31 @@ impl RendererMode {
     }
 }
 
+/// The game's Graphics API for a renderer the player picks in the launcher.
+fn renderer_api(mode: RendererMode) -> crate::ha_launcher::client::graphics::GraphicsApi {
+    use crate::ha_launcher::client::graphics::GraphicsApi;
+    match mode {
+        RendererMode::OpenGl => GraphicsApi::OpenGl,
+        RendererMode::Vulkan | RendererMode::VulkanCompatibility => GraphicsApi::Vulkan,
+    }
+}
+
+#[cfg(test)]
+mod renderer_api_tests {
+    use super::{RendererMode, renderer_api};
+    use crate::ha_launcher::client::graphics::GraphicsApi;
+
+    #[test]
+    fn a_vulkan_mode_picked_in_the_launcher_is_vulkan_not_auto() {
+        assert_eq!(renderer_api(RendererMode::Vulkan), GraphicsApi::Vulkan);
+        assert_eq!(
+            renderer_api(RendererMode::VulkanCompatibility),
+            GraphicsApi::Vulkan
+        );
+        assert_eq!(renderer_api(RendererMode::OpenGl), GraphicsApi::OpenGl);
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -314,18 +339,17 @@ impl Config {
         }
     }
     /// The rendering mode chosen in the launcher, as the instance's graphics API: OpenGL ES, or
-    /// Starling's own choice (Vulkan, and OpenGL ES after a driver that died starting).
+    /// Vulkan for either Vulkan mode.
     pub fn apply_renderer_to_game(&self, home: &Path) {
-        use crate::ha_launcher::client::graphics::GraphicsApi;
         let game = self.game_home(home);
         let _ = std::fs::create_dir_all(&game);
         let options_path = game.join("options.txt");
         let mut settings = crate::ha_launcher::client::settings::Settings::load(&options_path);
-        settings.sunrise.api = if self.renderer == RendererMode::OpenGl {
-            GraphicsApi::OpenGl
-        } else {
-            GraphicsApi::Auto
-        };
+        // Starling: a Vulkan mode the player picks is Vulkan, not Auto: Auto went to OpenGL ES
+        // without a word wherever Vulkan didn't start, and the overlay's GPU time read 0 on every
+        // mode (#1384). A Vulkan that dies in the driver still goes to OpenGL ES at the next
+        // start (`graphics_startup::recover`, the game's `after_driver_crash`).
+        settings.sunrise.api = renderer_api(self.renderer);
         settings.save(&options_path);
     }
     pub fn apply_experimental_to_game(&self, home: &Path) {
