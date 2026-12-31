@@ -58,8 +58,15 @@ impl Renderer {
             && frame.menu_blur.is_none()
             && self.pack_post.as_ref().is_none_or(|p| p.1.is_none())
             && self.native.as_ref().is_none_or(|n| n.post.is_none())
-            && (self.surface.is_none()
-                || self.config.usage.contains(wgpu::TextureUsages::COPY_DST));
+            && self.frame_gen.runs(&self.device, self.output.frame.format);
+        // Where it makes no more frames than it costs, it waits; offscreen has no frame rate.
+        let fg = if fg && self.surface.is_some() && !frame_gen::generated_only() {
+            self.frame_gen.worth.frame(Instant::now());
+            self.frame_gen.worth.on
+        } else {
+            self.frame_gen.worth.interrupted();
+            fg
+        };
         if !fg {
             self.frame_gen.stop();
         }

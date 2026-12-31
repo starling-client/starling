@@ -468,7 +468,7 @@ pub struct Renderer {
     pub(crate) world_post: world_post::Post,
     /// Frame generation (Sunrise setting).
     pub(crate) frame_gen: frame_gen::FrameGen,
-    /// The entities' texture atlas (`entity_group`'s), for frame generation's motion.
+    /// The entities' texture atlas (`entity_group`'s), for mods' passes and core text.
     pub(crate) entity_atlas: wgpu::TextureView,
     /// HDR output (Sunrise setting): `Some` while the swapchain is HDR.
     pub(crate) hdr: Option<hdr::Hdr>,

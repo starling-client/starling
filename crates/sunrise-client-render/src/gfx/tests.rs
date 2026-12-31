@@ -1014,7 +1014,7 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
             .unwrap_or_else(|e| panic!("{} {}: {e}", path.display(), entry.name));
             assert!(!hlsl.is_empty());
             // OpenGL below 4.3 lacks ARB_arrays_of_arrays (#6267): no nested array may reach it.
-            // Compute and storage-buffer shaders (culling, frame generation) never run on GL.
+            // Compute and storage-buffer shaders (culling) never run on GL.
             if entry.stage == naga::ShaderStage::Compute
                 || text.contains("var<storage")
                 || text.contains("var<workgroup>")

@@ -708,15 +708,6 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
             rows.retain(|r| !matches!(r.item, Item::Sunrise(H::ParallelTick)));
         }
     }
-    // Starling: no frame generation on Android, where players turned it on and crashed (promised
-    // 23/11); the game keeps it off there whatever the settings say (options.rs).
-    if cfg!(target_os = "android") {
-        for (_, groups) in &mut pages {
-            for (_, rows) in groups {
-                rows.retain(|r| !matches!(r.item, Item::Sunrise(H::FrameGeneration)));
-            }
-        }
-    }
     // Starling finds the fastest way of drawing on the phone it runs on (game/starling/perf_lab.rs).
     if cfg!(target_os = "android")
         && let Some((_, groups)) = pages.iter_mut().find(|(p, _)| *p == Page::Performance)
@@ -3119,12 +3110,12 @@ mod tests {
             }
         });
         // `labelled` also looks up values that are already words in the language ("An") or
-        // numbers with a unit ("12 chunks", "Auto (8)"); those are not keys, and "FSR 3.1" is
+        // numbers with a unit ("12 chunks", "Auto (8)"); those are not keys, and "Feather" is
         // a name.
         let missed: Vec<_> = missed
             .into_iter()
             .filter(|m| !m.starts_with(|c: char| c.is_ascii_digit()) && !m.starts_with("Auto ("))
-            .filter(|m| !["An", "Aus", "FSR 3.1", "key.keyboard.unknown"].contains(&m.as_str()))
+            .filter(|m| !["An", "Aus", "Feather", "key.keyboard.unknown"].contains(&m.as_str()))
             .collect();
         assert_eq!(missed, Vec::<String>::new());
     }

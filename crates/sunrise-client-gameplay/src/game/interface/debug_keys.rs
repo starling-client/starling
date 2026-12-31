@@ -556,18 +556,17 @@ impl crate::game::ClientGame<'_> {
             sunrise_client_input::window::refresh_rate_label(mhz as f32 / 1000.0)
         });
         // Sunrise: with frame generation running, the frames reaching the screen too.
-        let generated = self
-            .client
-            .renderer
-            .0
-            .as_ref()
-            .and_then(|r| r.frame_generation_share())
-            .map_or(String::new(), |share| {
-                format!(
-                    " ({} fps FSR 3.1)",
-                    (self.client.fps * (1.0 + share)).round() as i32 // java-math: debug overlay text
-                )
-            });
+        let renderer = self.client.renderer.0.as_ref();
+        let generated = match renderer.and_then(|r| r.frame_generation_share()) {
+            Some(share) => format!(
+                " ({} fps Feather)",
+                (self.client.fps * (1.0 + share)).round() as i32 // java-math: debug overlay text
+            ),
+            None if renderer.is_some_and(|r| r.frame_generation_waits()) => {
+                " (Feather waits)".into()
+            }
+            None => String::new(),
+        };
         d.priority(format!(
             "{} fps{generated} T: {}{present} @{refresh}Hz{}",
             self.client.fps.round() as i32, // java-math: debug overlay text

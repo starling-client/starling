@@ -458,18 +458,7 @@ impl Renderer {
                 history_reset,
                 native.timing.as_mut(),
             );
-        } else if let (Some((_, generated)), Some((_, depth))) = (fg_frames, &scaled) {
-            let camera = frame_gen::Camera {
-                jittered,
-                view_proj,
-                depth: depth.clone(),
-                render_size: self.world_post.size().unwrap_or(size),
-                jitter: self.world_post.jitter_pixels(),
-                reproject: self.frame_gen.camera_motion(view_proj, frame.camera),
-                near: NEAR_PLANE,
-                far: frame.depth_far,
-                fov_y: frame.fov_degrees.to_radians(),
-            };
+        } else if let (Some((_, generated)), true) = (fg_frames, scaled.is_some()) {
             let overlay = Overlay {
                 hand_quads: hand_quads * u32::from(!pack_draws_hand),
                 first_hand_vertex: made_hand_vertex,
@@ -484,7 +473,7 @@ impl Renderer {
             };
             let onto = (&view_target, &target_texture, generated);
             fg_made =
-                self.draw_generated(&mut encoder, frame, &camera, &overlay, onto, lifts_world);
+                self.draw_generated(&mut encoder, frame, view_proj, &overlay, onto, lifts_world);
         } else if scaled.is_some() {
             self.world_post.finish(
                 &self.queue,

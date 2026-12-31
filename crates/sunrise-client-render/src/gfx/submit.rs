@@ -36,8 +36,11 @@ pub struct Job {
     pub encoder: wgpu::CommandEncoder,
     pub surface: Option<wgpu::SurfaceTexture>,
     pub after: Option<AfterSubmit>,
+    /// Hands frame generation's frames to its present thread (`FrameGen::hand_over`), in place
+    /// of `surface`.
+    pub hand_over: Option<AfterSubmit>,
     /// The renderer's device-loss flag: once it is set after the submission, the frame's
-    /// `after` and present are dropped, not run on the lost device.
+    /// `after`, present and `hand_over` are dropped, not run on the lost device.
     pub lost: Option<std::sync::Arc<AtomicBool>>,
 }
 
@@ -105,6 +108,11 @@ impl Queue {
                         && !lost()
                     {
                         queue.present(surface);
+                    }
+                    if let Some(hand_over) = job.hand_over
+                        && !lost()
+                    {
+                        hand_over();
                     }
                     if done_tx.send(submission).is_err() {
                         break;
@@ -243,6 +251,7 @@ mod tests {
                 encoder,
                 surface: None,
                 after: None,
+                hand_over: None,
                 lost: None,
             };
             assert!(queue.submit_later(job).is_ok());

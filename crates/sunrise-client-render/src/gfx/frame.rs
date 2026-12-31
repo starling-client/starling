@@ -213,7 +213,7 @@ pub struct Frame<'a> {
     /// Cache work for this frame, reported in bench summaries.
     pub static_block_entity_stats: StaticCacheFrameStats,
     /// Which entity `entities`' vertices belong to: (first vertex, entity id), each run up
-    /// to the next; id 0 for none. Frame generation follows these entities' own motion.
+    /// to the next; id 0 for none. A native upscaler follows these entities' own motion.
     pub entity_motion: &'a [(u32, u64)],
     /// For each mark of `entity_motion`, the GPU-posed vertex count at it (`skin`'s
     /// `vertices`): where that entity's posed vertices start. A shader pack's `at_velocity`

@@ -392,21 +392,21 @@ impl FarDetail {
 pub enum FrameGeneration {
     #[default]
     Off,
-    /// AMD FidelityFX Super Resolution 3.1's frame interpolation, ported to WGSL.
-    Fsr31,
+    /// Feather, ported to WGSL (`gfx/frame_gen/feather.rs`).
+    Feather,
 }
 impl FrameGeneration {
-    pub const ALL: [FrameGeneration; 2] = [FrameGeneration::Off, FrameGeneration::Fsr31];
+    pub const ALL: [FrameGeneration; 2] = [FrameGeneration::Off, FrameGeneration::Feather];
     pub fn name(self) -> &'static str {
         match self {
             FrameGeneration::Off => "off",
-            FrameGeneration::Fsr31 => "fsr3.1",
+            FrameGeneration::Feather => "feather",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             FrameGeneration::Off => "Off",
-            FrameGeneration::Fsr31 => "FSR 3.1",
+            FrameGeneration::Feather => "Feather",
         }
     }
     fn parse(s: &str) -> Self {
@@ -1786,7 +1786,7 @@ mod tests {
             upscaling: Upscaling::Balanced,
             upscaling_sharpness: 40,
             screenshot_quality: 4,
-            frame_generation: FrameGeneration::Fsr31,
+            frame_generation: FrameGeneration::Feather,
             hdr: HdrMode::On,
             hdr_paper_white: 240,
             hdr_peak: 1400,

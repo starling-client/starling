@@ -111,12 +111,13 @@ impl Renderer {
         // Finished, submitted and presented on the submit thread when nothing after the
         // submission needs this one: screenshots' readbacks, the error scopes (one per
         // thread), the first frame's startup log, VSync's frame callback, a reconfigure.
-        // Frame generation presents its own frames (`frame_gen.present` below).
+        // Frame generation's present thread presents its frames (`hand_over`).
         // A `screenshot-sequence` frame is submitted here, so it can wait for it to
         // finish.
-        let (encoder, surface_frame, after) = if readback.is_none()
+        let hand_over = fg_frames
+            .and_then(|(real, generated)| self.frame_gen.hand_over(real, generated, fg_made));
+        let (encoder, surface_frame, after, hand_over) = if readback.is_none()
             && frame.pack.frame_timing.is_none()
-            && fg_frames.is_none()
             && hdr_readback.is_none()
             && checks.is_none()
             && !first_frame
@@ -126,7 +127,7 @@ impl Renderer {
             && self.start_marker.is_none()
             && (surface_frame.is_none() || self.config.present_mode != wgpu::PresentMode::Fifo)
         {
-            let offscreen = surface_frame.is_none();
+            let offscreen = self.surface.is_none();
             // Occlusion culling's results, GPU culling's statistics and a shader pack's centre
             // depth are read back as soon as the frame is submitted, as here.
             let culling = self.after_submit();
@@ -148,6 +149,7 @@ impl Renderer {
                 encoder,
                 surface: surface_frame,
                 after,
+                hand_over,
                 lost: Some(self.device_lost.clone()),
             };
             match self.queue.submit_later(job) {
@@ -161,10 +163,10 @@ impl Renderer {
                     self.shadow_visible = shadow_visible;
                     return Ok(true);
                 }
-                Err(back) => (back.encoder, back.surface, back.after),
+                Err(back) => (back.encoder, back.surface, back.after, back.hand_over),
             }
         } else {
-            (encoder, surface_frame, None)
+            (encoder, surface_frame, None, hand_over)
         };
         let commands = crate::spans::time("encode", || encoder.finish());
         if first_frame {
@@ -267,8 +269,12 @@ impl Renderer {
             if reconfigure {
                 self.configure_surface();
             }
-        } else if let Some((real, generated)) = fg_frames {
-            self.present_generated(real, generated, fg_made);
+        } else if let Some(hand_over) = hand_over {
+            hand_over();
+            // Once it has presented, HDR output has shown a frame (`hdr_start`).
+            if self.frame_gen.shown() {
+                self.drop_hdr_marker();
+            }
         }
         if self.surface.is_none() {
             // No swapchain paces offscreen frames: keep two on the GPU at most.

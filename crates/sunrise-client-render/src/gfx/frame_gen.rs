@@ -1,23 +1,23 @@
-//! Frame generation (a Sunrise setting, off by default): FSR 3.1's frame interpolation
-//! makes a frame halfway between each two real ones. The world, without the hand and
-//! HUD, is kept at the screen's size each frame; optical flow and the interpolation run
-//! on it, the hand and HUD are drawn over the made frame as over the real one, and a
-//! present thread shows the made frame, then the real one half a real frame later.
+//! Frame generation (a Sunrise setting, off by default): Feather (`feather.rs`) makes a
+//! frame halfway between each two real ones. The world, without the hand and HUD, is kept at
+//! the screen's size each frame; Feather runs on it and the one before, the hand and HUD are
+//! drawn over the made frame as over the real one, and a present thread shows the made frame,
+//! then the real one half a real frame later.
 //!
 //! The renderer draws into frames of its own while this is on; the present thread
-//! copies each to the swapchain, which it alone acquires and presents.
+//! puts each on the swapchain, which it alone acquires and presents.
 //!
 //! With HDR output (the float frame with the HUD's layer) the world kept is light, as the
 //! frame holds it before the tone curve; the made frame's light goes through the frame's
 //! own passes, the tone curve, the HUD's layer and `Hdr::present`, as the real frame's
 //! does (`Renderer::draw_generated`).
 
+mod feather;
 #[cfg(test)]
 mod hdr_tests;
-mod interpolation;
-pub(in crate::gfx) mod motion;
-mod optical_flow;
+mod worth;
 
+use super::pack_timing::PassTiming;
 use glam::{DMat4, DVec3, Mat4};
 use std::{
     sync::{
@@ -28,13 +28,14 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub use worth::Worth;
 
 /// Frames to draw into: a pair being drawn, a pair waiting and a pair being shown.
 const FRAMES: usize = 6;
 
-/// `SUNRISE_FRAMEGEN_DEBUG=generated`: show only made frames (AMD's debug view), so a
+/// `SUNRISE_FRAMEGEN_DEBUG=generated`: show only made frames , so a
 /// screenshot or an offscreen frame is the made one; `motion`: the same, each made frame
-/// showing what moved on its own in blue (its motion vectors in red and green).
+/// showing its motion in red and green.
 pub(super) fn generated_only() -> bool {
     debug().is_some()
 }
@@ -52,6 +53,8 @@ fn debug() -> Option<&'static str> {
 
 pub struct FrameGen {
     pub on: bool,
+    /// On a window, whether it is worth running now.
+    pub worth: Worth,
     /// The present thread failed to show a frame (or died): until the renderer has
     /// acquired a frame itself, the normal path runs and handles the surface.
     pub paused: bool,
@@ -60,20 +63,20 @@ pub struct FrameGen {
     /// the new size: the present thread's copy would overrun, a validation error that is
     /// fatal there. Frame generation stays off until the next attempt (`stop_to_configure`).
     pub refused: bool,
+    /// Feather for the frame's format, or `None` within once this device refused it.
+    feather: Option<(wgpu::TextureFormat, Option<feather::Feather>)>,
     gpu: Option<Gpu>,
     presenter: Option<Presenter>,
     /// When the last real frame was handed over, and the time between real frames.
     last: Option<Instant>,
     interval: Duration,
-    /// The last frame's unjittered `view_proj` and camera.
+    /// The last frame's `view_proj` and camera.
     previous: Option<(DMat4, DVec3)>,
     /// The last frame's hand vertices and the bob and view they were drawn with.
     hand: Vec<crate::mesher::Vertex>,
     hand_view: Mat4,
     /// Offscreen, the frame the made frame is drawn into.
     offscreen_generated: Option<wgpu::Texture>,
-    /// Motion vectors for what moves on its own, made on the first frame.
-    motion: Option<motion::ObjectMotion>,
     /// Real frames and made ones handed to the screen since `shown_since`, and the share
     /// of real frames that had a made frame over the last half second (the F3 screen's),
     /// `None` while off.
@@ -87,38 +90,24 @@ pub struct FrameGen {
 struct Gpu {
     size: [u32; 2],
     format: wgpu::TextureFormat,
-    flow: optical_flow::OpticalFlow,
-    interpolation: interpolation::Interpolation,
-    /// This frame's world at the screen's size, and bindings that copy it or the
-    /// interpolation's output (`Post::finish_with`).
-    world: wgpu::TextureView,
-    world_group: wgpu::BindGroup,
-    output_group: wgpu::BindGroup,
-    /// The next interpolation has no previous frame.
+    pair: feather::Pair,
+    /// The worlds at the screen's size of this frame (`now`) and the one before, taking turns,
+    /// and bindings that copy them (`Post::show`).
+    worlds: [wgpu::TextureView; 2],
+    groups: [wgpu::BindGroup; 2],
+    now: usize,
+    /// The next frame has no previous one.
     reset: bool,
-}
-
-/// This frame's camera, for the interpolation.
-pub struct Camera {
-    /// The world's projection this frame (with TAA's jitter) and without the jitter.
-    pub jittered: Mat4,
-    pub view_proj: Mat4,
-    pub depth: wgpu::TextureView,
-    pub render_size: [u32; 2],
-    pub jitter: [f32; 2],
-    /// This frame's unjittered clip space to the previous frame's, `None` without one.
-    pub reproject: Option<Mat4>,
-    pub near: f32,
-    pub far: f32,
-    pub fov_y: f32,
 }
 
 impl FrameGen {
     pub fn new() -> Self {
         Self {
             on: false,
+            worth: Worth::new(),
             paused: false,
             refused: false,
+            feather: None,
             gpu: None,
             presenter: None,
             last: None,
@@ -127,7 +116,6 @@ impl FrameGen {
             hand: Vec::new(),
             hand_view: Mat4::IDENTITY,
             offscreen_generated: None,
-            motion: None,
             real: 0,
             made: 0,
             shown_since: Instant::now(),
@@ -150,9 +138,6 @@ impl FrameGen {
         self.last = None;
         self.previous = None;
         self.hand.clear();
-        if let Some(motion) = &mut self.motion {
-            motion.reset();
-        }
         if let Some(gpu) = &mut self.gpu {
             gpu.reset = true;
         }
@@ -193,28 +178,24 @@ impl FrameGen {
         self.hand_view = view;
     }
 
-    /// This frame's entity vertices (relative to `camera`) and the entity ids of their
-    /// spans (`Frame::entity_motion`), for their own motion vectors; `atlas`: the
-    /// entities' textures. Before `generate`, every frame.
-    pub fn track_entities(
-        &mut self,
-        device: &wgpu::Device,
-        atlas: &wgpu::TextureView,
-        entities: &[crate::mesher::Vertex],
-        spans: &[(u32, u64)],
-        camera: DVec3,
-    ) {
-        self.motion
-            .get_or_insert_with(|| motion::ObjectMotion::new(device, Some(atlas.clone()), false))
-            .track(entities, spans, camera);
+    /// Whether this device runs Feather on frames of `format`. The first time it makes the
+    /// passes; a device that refuses them plays on without frame generation.
+    pub fn runs(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) -> bool {
+        if self.feather.as_ref().is_none_or(|(f, _)| *f != format) {
+            self.gpu = None;
+            let feather = feather::Feather::new(device, format)
+                .inspect_err(|e| {
+                    log::warn!("Sunrise renderer: no frame generation on this graphics driver: {e}")
+                })
+                .ok();
+            self.feather = Some((format, feather));
+        }
+        self.feather.as_ref().is_some_and(|(_, f)| f.is_some())
     }
 
-    /// This frame's unjittered clip space to the last frame's, from their `view_proj`s
-    /// (relative to `camera`); `None` on the first frame.
-    pub fn camera_motion(&mut self, view_proj: Mat4, camera: DVec3) -> Option<Mat4> {
-        let current = view_proj.as_dmat4();
-        let previous = self.previous.replace((current, camera));
-        previous.map(|(p, pc)| super::world_post::reprojection(p, pc, current, camera).as_mat4())
+    fn feather(&self) -> &feather::Feather {
+        let feather = self.feather.as_ref().and_then(|(_, f)| f.as_ref());
+        feather.expect("runs() was true this frame")
     }
 
     /// Frames to draw the real and the made frame into, from the present thread's
@@ -261,8 +242,8 @@ impl FrameGen {
         pair
     }
 
-    /// The world's target at the screen's size this frame, where `Post::finish` draws, in
-    /// the frame's `format`.
+    /// The world's target at the screen's size this frame, in the frame's `format`:
+    /// where the world is drawn, or `Post::finish` draws it (`Post::only_copies`). Once a frame: the last one's becomes the previous.
     pub fn world(
         &mut self,
         device: &wgpu::Device,
@@ -276,41 +257,43 @@ impl FrameGen {
             .as_ref()
             .is_none_or(|g| g.size != size || g.format != format)
         {
-            let world = device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some("Frame generation world"),
-                    size: wgpu::Extent3d {
-                        width: size[0],
-                        height: size[1],
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    // COPY_SRC: the interpolation keeps it as the previous frame.
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default());
-            let interpolation = interpolation::Interpolation::new(device, size);
+            let worlds = [0, 1].map(|_| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("Frame generation world"),
+                        size: wgpu::Extent3d {
+                            width: size[0],
+                            height: size[1],
+                            depth_or_array_layers: 1,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        // As the world target's (`Post::prepare`), which it stands in for.
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::COPY_SRC,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            });
             self.gpu = Some(Gpu {
                 size,
                 format,
-                flow: optical_flow::OpticalFlow::new(device, size),
-                world_group: post.bind(device, &world),
-                output_group: post.bind(device, interpolation.output()),
-                interpolation,
-                world,
+                pair: self.feather().pair(device, size, &worlds),
+                groups: [0, 1].map(|i| post.bind(device, &worlds[i])),
+                worlds,
+                now: 0,
                 reset: true,
             });
         }
-        self.gpu.as_ref().expect("made above").world.clone()
+        let gpu = self.gpu.as_mut().expect("made above");
+        gpu.now = 1 - gpu.now;
+        gpu.worlds[gpu.now].clone()
     }
 
-    /// Copy this frame's world onto `screen` for the real frame, or the made frame's
+    /// Copy this frame's world onto `screen` for the real frame, or draw the made frame's
     /// (`made`, after `generate`).
     pub fn show_world(
         &self,
@@ -318,78 +301,64 @@ impl FrameGen {
         post: &super::world_post::Post,
         screen: &wgpu::TextureView,
         made: bool,
+        timing: Option<&mut PassTiming>,
     ) {
         let gpu = self.gpu.as_ref().expect("world() ran this frame");
-        let group = if made {
-            &gpu.output_group
+        if made {
+            let motion = debug() == Some("motion");
+            self.feather()
+                .picture(encoder, &gpu.pair, gpu.now, screen, motion, timing);
         } else {
-            &gpu.world_group
-        };
-        post.finish_with(encoder, screen, group, None);
+            post.show(encoder, screen, &gpu.groups[gpu.now], timing);
+        }
     }
 
-    /// Draw the made frame's world onto `generated`. `peak`: on the float frame, the
-    /// display's peak in paper whites (`OpticalFlow::dispatch`). Returns false when there is
-    /// no made frame (the first after a reset): `generated` then holds this frame's world.
-    #[allow(clippy::too_many_arguments)]
+    /// This frame's clip space to the last one's for what is far away, from their `view_proj`s
+    /// (relative to `camera`, without jitter). `None` where nothing lies between the two: the
+    /// first frame, a teleport, a view turned so far that its middle was not on the last screen.
+    fn turn(&mut self, view_proj: Mat4, camera: DVec3) -> Option<Mat4> {
+        /// Blocks a frame: past any flight, short of most teleports.
+        const JUMP: f64 = 8.0;
+        let now = view_proj.as_dmat4();
+        let (before, from) = self.previous.replace((now, camera))?;
+        let turn = before * now.inverse();
+        let middle = turn.w_axis;
+        (from.distance(camera) < JUMP
+            && middle.w > 0.0
+            && middle.x.abs().max(middle.y.abs()) < middle.w)
+            .then(|| turn.as_mat4())
+    }
+
+    /// Draw the made frame's world onto `generated`. `view_proj` and `camera`: this frame's
+    /// (`turn`). `peak`: on the float frame, the display's peak in paper whites. Returns false when there is no made frame (the first
+    /// after a reset): `generated` then holds this frame's world.
     pub fn generate(
         &mut self,
-        device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         post: &super::world_post::Post,
         generated: &wgpu::TextureView,
-        camera: &Camera,
+        (view_proj, camera): (Mat4, DVec3),
         peak: Option<f32>,
+        mut timing: Option<&mut PassTiming>,
     ) -> bool {
         let gpu = self.gpu.as_mut().expect("world() ran this frame");
-        let reset = gpu.reset || camera.reproject.is_none();
-        let reproject = camera.reproject.unwrap_or(Mat4::IDENTITY);
-        let motion = self
-            .motion
-            .as_mut()
-            .expect("track_entities() ran this frame");
-        motion.prepare(
-            device,
-            queue,
-            camera.render_size,
-            camera.jittered,
-            camera.view_proj,
-            reproject * camera.view_proj,
-        );
-        let object_motion = motion.draw(device, encoder, &camera.depth);
-        gpu.flow
-            .dispatch(device, queue, encoder, &gpu.world, peak, reset);
-        gpu.interpolation.dispatch(
-            device,
+        let reset = std::mem::take(&mut gpu.reset);
+        let turn = self.turn(view_proj, camera).filter(|_| !reset);
+        let gpu = self.gpu.as_ref().expect("world() ran this frame");
+        // The frame holds light in vanilla's gamma (`Hdr`), the peak too then.
+        let peak = peak.map_or(1.0, |p| p.powf(1.0 / 2.2));
+        self.feather().follow(
             queue,
             encoder,
-            &interpolation::Inputs {
-                color: &gpu.world,
-                depth: &camera.depth,
-                render_size: camera.render_size,
-                jitter: camera.jitter,
-                reproject,
-                object_motion: &object_motion,
-                near: camera.near,
-                far: camera.far,
-                fov_y: camera.fov_y,
-                reset,
-                flow_vectors: gpu.flow.vectors(),
-                scene_change: gpu.flow.scene_change(),
-            },
+            &gpu.pair,
+            gpu.now,
+            peak,
+            turn,
+            timing.as_deref_mut(),
         );
-        gpu.reset = false;
-        if debug() == Some("motion") {
-            post.finish_with(encoder, generated, &post.bind(device, &object_motion), None);
-            return true;
-        }
-        if reset {
-            post.finish_with(encoder, generated, &gpu.world_group, None);
-        } else {
-            post.finish_with(encoder, generated, &gpu.output_group, None);
-        }
-        !reset
+        self.show_world(encoder, post, generated, turn.is_some(), timing);
+        turn.is_some()
     }
 
     /// The present thread presented a frame.
@@ -399,9 +368,15 @@ impl FrameGen {
             .is_some_and(|p| p.shown.load(Ordering::Relaxed))
     }
 
-    /// Hand this frame's pair to the present thread, after the frame's submission: the
-    /// made frame (when `made`) goes first.
-    pub fn present(&mut self, real: wgpu::Texture, generated: wgpu::Texture, made: bool) {
+    /// What hands this frame's pair to the present thread, to run after the frame's
+    /// submission, on any thread: the made frame (when `made`) goes first. It waits while
+    /// another pair is waiting. `None` without a present thread (offscreen).
+    pub fn hand_over(
+        &mut self,
+        real: wgpu::Texture,
+        generated: wgpu::Texture,
+        made: bool,
+    ) -> Option<super::submit::AfterSubmit> {
         let now = Instant::now();
         if let Some(last) = self.last {
             // A real frame's time, smoothed: the made frame shows for half of it.
@@ -415,9 +390,7 @@ impl FrameGen {
             self.made_share = Some(self.made as f32 / self.real as f32);
             (self.real, self.made, self.shown_since) = (0, 0, now);
         }
-        let Some(send) = self.presenter.as_ref().and_then(|p| p.send.as_ref()) else {
-            return;
-        };
+        let send = self.presenter.as_ref()?.send.clone()?;
         let pair = if generated_only() {
             Pair {
                 first: None,
@@ -440,7 +413,9 @@ impl FrameGen {
                 interval: self.interval,
             }
         };
-        let _ = send.send(pair);
+        Some(Box::new(move || {
+            let _ = send.send(pair);
+        }))
     }
 }
 
@@ -459,17 +434,20 @@ impl super::Renderer {
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         frame: &super::Frame,
-        camera: &Camera,
+        view_proj: Mat4,
         overlay: &super::Overlay,
         (view_target, target, generated): (&wgpu::TextureView, &wgpu::Texture, &wgpu::Texture),
         lifts_world: bool,
     ) -> bool {
-        let format = self.output.frame.format;
-        let world = self
-            .frame_gen
-            .world(&self.device, &self.world_post, &self.config, format);
-        let timing = self.own_timing.as_mut();
-        self.world_post.finish(&self.queue, encoder, &world, timing);
+        // Else the world was drawn straight into it.
+        if !self.world_post.only_copies() {
+            let format = self.output.frame.format;
+            let world = self
+                .frame_gen
+                .world(&self.device, &self.world_post, &self.config, format);
+            let timing = self.own_timing.as_mut();
+            self.world_post.finish(&self.queue, encoder, &world, timing);
+        }
         let peak = self
             .hdr
             .as_ref()
@@ -481,20 +459,24 @@ impl super::Renderer {
         let made_onto = match peak {
             Some(_) => (view_target, target),
             None => {
-                self.frame_gen
-                    .show_world(encoder, &self.world_post, view_target, false);
+                self.frame_gen.show_world(
+                    encoder,
+                    &self.world_post,
+                    view_target,
+                    false,
+                    self.own_timing.as_mut(),
+                );
                 (&generated_view, generated)
             }
         };
-        let (device, queue) = (&self.device, &self.queue);
         let made = self.frame_gen.generate(
-            device,
-            queue,
+            &self.queue,
             encoder,
             &self.world_post,
             made_onto.0,
-            camera,
+            (view_proj, frame.camera),
             peak,
+            self.own_timing.as_mut(),
         );
         // With HDR output, a reset's world too under the debug view, which shows `generated`.
         if made || peak.is_some() && generated_only() {
@@ -505,24 +487,15 @@ impl super::Renderer {
         }
         if peak.is_some() {
             let debug = made && generated_only();
-            self.frame_gen
-                .show_world(encoder, &self.world_post, view_target, debug);
+            self.frame_gen.show_world(
+                encoder,
+                &self.world_post,
+                view_target,
+                debug,
+                self.own_timing.as_mut(),
+            );
         }
         made
-    }
-
-    /// Hands this frame's pair to the present thread (`FrameGen::present`); once it has
-    /// presented, HDR output has shown a frame (`hdr_start`).
-    pub(super) fn present_generated(
-        &mut self,
-        real: wgpu::Texture,
-        generated: wgpu::Texture,
-        made: bool,
-    ) {
-        self.frame_gen.present(real, generated, made);
-        if self.frame_gen.shown() {
-            self.drop_hdr_marker();
-        }
     }
 }
 
@@ -538,12 +511,13 @@ fn frame(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Te
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: config.format,
+        // As the frame's passes write the swapchain: unconverted.
+        format: config.format.remove_srgb_suffix(),
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
-        view_formats: &config.view_formats,
+        view_formats: &[],
     })
 }
 
@@ -567,7 +541,7 @@ fn notify_before_present(vsync: bool) -> bool {
     vsync && cfg!(not(target_os = "macos"))
 }
 
-/// The thread that copies frames to the swapchain and presents them on time.
+/// The thread that puts frames on the swapchain and presents them on time.
 struct Presenter {
     config: wgpu::SurfaceConfiguration,
     send: Option<mpsc::SyncSender<Pair>>,
@@ -602,7 +576,8 @@ impl Presenter {
         let thread = thread::Builder::new()
             .name("Frame generation present".into())
             .spawn(move || {
-                let show = |texture: &wgpu::Texture| {
+                let mut draw = super::readback::Readback::default();
+                let mut show = |texture: &wgpu::Texture| {
                     if failed_here.load(Ordering::Relaxed) {
                         return;
                     }
@@ -624,11 +599,16 @@ impl Presenter {
                         }
                     };
                     let mut encoder = device.create_command_encoder(&Default::default());
-                    encoder.copy_texture_to_texture(
-                        texture.as_image_copy(),
-                        target.texture.as_image_copy(),
-                        target.texture.size(),
-                    );
+                    // OpenGL's surfaces can only be drawn onto.
+                    if (target.texture.usage()).contains(wgpu::TextureUsages::COPY_DST) {
+                        encoder.copy_texture_to_texture(
+                            texture.as_image_copy(),
+                            target.texture.as_image_copy(),
+                            target.texture.size(),
+                        );
+                    } else {
+                        draw.draw_onto(&device, &mut encoder, texture, &target.texture);
+                    }
                     queue.submit([encoder.finish()]);
                     if notify_before_present(vsync) {
                         window.pre_present_notify();
@@ -700,6 +680,27 @@ mod tests {
     fn the_present_thread_does_not_wait_on_the_main_queue() {
         assert!(!notify_before_present(false));
         assert_eq!(notify_before_present(true), cfg!(not(target_os = "macos")));
+    }
+
+    /// A step and a small turn have a frame between them; the first frame, a teleport and a
+    /// view from the front (F5) have none.
+    #[test]
+    fn a_jump_of_the_camera_has_no_frame_between() {
+        let proj = Mat4::perspective_infinite_reverse_rh(1.2, 2.0, 0.05);
+        let looking = |yaw: f32| proj * Mat4::from_rotation_y(yaw);
+        let at = DVec3::new(10.0, 64.0, 10.0);
+        let mut fg = FrameGen::new();
+        assert!(fg.turn(looking(0.0), at).is_none());
+        let turn = fg.turn(looking(0.1), at + DVec3::X).expect("a pair");
+        // What is far ahead now was on the last screen where that frame's projection puts it.
+        let ahead = Mat4::from_rotation_y(0.1).inverse() * glam::Vec4::NEG_Z;
+        let before = looking(0.0) * ahead;
+        let moved = turn * glam::Vec4::new(0.0, 0.0, 0.0, 1.0);
+        assert!((before.x / before.w - moved.x / moved.w).abs() < 1e-3);
+        assert!(fg.turn(looking(0.1), at + DVec3::X * 100.0).is_none());
+        assert!(fg.turn(looking(0.1), at + DVec3::X * 100.0).is_some());
+        let front = looking(0.1 + std::f32::consts::PI);
+        assert!(fg.turn(front, at + DVec3::X * 100.0).is_none());
     }
 
     /// A swing lands halfway; a hand still on screen while the camera turns stays still;
