@@ -1468,103 +1468,51 @@ impl crate::game::ClientGame<'_> {
             }
             return Ok(());
         }
-        if self.pad_in_menu() && !matches!(self.client.screen, Screen::Inventory | Screen::Creative)
-        {
+        if self.pad_in_menu() {
+            if matches!(self.client.screen, Screen::Inventory | Screen::Creative) {
+                self.android_window_button(lp, &SyntheticLoop, button, down);
+                return Ok(());
+            }
             let right = button == MouseButton::Right;
             if matches!(button, MouseButton::Left | MouseButton::Right) {
-                let id = self
-                    .client
-                    .window
-                    .0
-                    .as_ref()
-                    .map_or(WindowId::dummy(), |w| w.id());
-                return self.android_menu_mouse(lp, &SyntheticLoop, id, right, down);
+                return self.android_menu_mouse(lp, &SyntheticLoop, right, down);
             }
             return Ok(());
         }
-        if !matches!(self.client.screen, Screen::Inventory | Screen::Creative) {
-            if down && !self.client.captured && self.client.focused {
-                self.capture(lp, true);
-            }
-            self.native_mouse_button_post(
-                lp,
-                match button {
-                    MouseButton::Left => 0,
-                    MouseButton::Right => 1,
-                    MouseButton::Middle => 2,
-                    MouseButton::Back => 3,
-                    MouseButton::Forward => 4,
-                    MouseButton::Other(i) => i as i32,
-                },
-                down,
-                0,
-            );
-            if down
-                && self.client.settings.keys.get("key.smoothCamera")
-                    == sunrise_client::keybinds::mouse_name(button)
-            {
-                self.client.smooth_camera = !self.client.smooth_camera;
-            }
-            // The mods' mappings hear the button, as the window's (Earshot's push to talk on
-            // mouse 4 never heard a touch button's, #1083).
-            self.mod_mappings_button(button, down);
-            let mapped = self.client.settings.keys.translate_mouse_all(button);
-            if mapped.is_empty() {
-                return self.play_mouse(lp, button, down);
-            }
-            for item in mapped {
-                match item {
-                    Err(b) => self.play_mouse(lp, b, down)?,
-                    Ok(k) => self.mobile_mapped_key(lp, k, down, k)?,
-                }
-            }
-            return Ok(());
+        if down && !self.client.captured && self.client.focused {
+            self.capture(lp, true);
         }
-        if let Some(key) = self
-            .client
-            .settings
-            .keys
-            .container_mouse_key(button, lp.common.pl.creative)
-        {
-            if down && lp.common.pl.carried.is_none() {
-                self.inventory_hotkey(lp, key);
-            }
-            return Ok(());
-        }
-        let right = button == MouseButton::Right;
-        if !matches!(button, MouseButton::Left | MouseButton::Right) {
-            if self.client.settings.keys.get("key.pickItem")
+        self.native_mouse_button_post(
+            lp,
+            match button {
+                MouseButton::Left => 0,
+                MouseButton::Right => 1,
+                MouseButton::Middle => 2,
+                MouseButton::Back => 3,
+                MouseButton::Forward => 4,
+                MouseButton::Other(i) => i as i32,
+            },
+            down,
+            0,
+        );
+        if down
+            && self.client.settings.keys.get("key.smoothCamera")
                 == sunrise_client::keybinds::mouse_name(button)
-            {
-                if down {
-                    self.inventory_pick_press(lp);
-                } else {
-                    self.inventory_pick_release(lp);
-                }
-            }
-            return Ok(());
+        {
+            self.client.smooth_camera = !self.client.smooth_camera;
         }
-        // Held as the window's press is (`physical_buttons`, `drag_button`): while a touch button
-        // holds it, the pointer's moves drag the quick craft over the slots, as a mouse does.
-        // GoyControl's PRI held while the touchpad moved spread nothing (#preview, Poarthy, 02/12).
-        if down {
-            self.client.physical_buttons.insert(button);
-            self.client.drag_button = Some(button);
+        // The mods' mappings hear the button, as the window's (Earshot's push to talk on
+        // mouse 4 never heard a touch button's, #1083).
+        self.mod_mappings_button(button, down);
+        let mapped = self.client.settings.keys.translate_mouse_all(button);
+        if mapped.is_empty() {
+            return self.play_mouse(lp, button, down);
         }
-        if down {
-            if self.client.screen == Screen::Creative {
-                self.click_creative(lp, right);
-            } else {
-                self.inventory_press(lp, right);
+        for item in mapped {
+            match item {
+                Err(b) => self.play_mouse(lp, b, down)?,
+                Ok(k) => self.mobile_mapped_key(lp, k, down, k)?,
             }
-        } else {
-            self.inventory_mouse_release(lp, right);
-            if self.client.screen == Screen::Creative && !right {
-                self.client.creative_screen.0.release();
-            }
-            self.station_release(lp);
-            self.recipe_book_release();
-            self.loom_release(lp);
         }
         Ok(())
     }
@@ -1573,7 +1521,6 @@ impl crate::game::ClientGame<'_> {
         &mut self,
         lp: &mut crate::game::ClientTurn,
         events: &dyn super::event_loop::EventLoopCtl,
-        id: WindowId,
         right: bool,
         down: bool,
     ) -> Result<()> {
@@ -1583,44 +1530,50 @@ impl crate::game::ClientGame<'_> {
             MouseButton::Left
         };
         if matches!(self.client.screen, Screen::Inventory | Screen::Creative) {
-            self.android_custom_mouse(lp, button, down)
-        } else {
-            let id = if id == WindowId::dummy() {
-                self.client
-                    .window
-                    .0
-                    .as_ref()
-                    .map_or(WindowId::dummy(), |w| w.id())
-            } else {
-                id
-            };
-            self.menu_synthetic_event(
-                lp,
-                events,
-                id,
-                WindowEvent::MouseInput {
-                    device_id: DeviceId::dummy(),
-                    button,
-                    state: if down {
-                        ElementState::Pressed
-                    } else {
-                        ElementState::Released
-                    },
-                },
-                None,
-            );
-            // A screen drags only under the button the window pressed (`drag_button`) or the
-            // pad holds; this press is the pad's kind, so the touchpad's moves while it is
-            // held (GoyControl's PRI on a scrollbar or a slider) would drag nothing.
-            self.client.drag_button = down.then_some(button);
-            if !right && !down {
-                self.touch_field_click();
-                if self.on_text_field(lp) == Some(true) {
-                    self.android_show_keyboard(lp);
-                }
-            }
-            Ok(())
+            return self.android_custom_mouse(lp, button, down);
         }
+        self.android_window_button(lp, events, button, down);
+        if !right && !down {
+            self.touch_field_click();
+            if self.on_text_field(lp) == Some(true) {
+                self.android_show_keyboard(lp);
+            }
+        }
+        Ok(())
+    }
+
+    /// A touch button's or the virtual mouse's press on a screen, as the window's own
+    /// (`MouseInput`): the mods' screen hooks and mounted widgets hear it, and the pointer's moves
+    /// drag under it. Sent as the pad's made-up press, or straight to the inventories, GoyControl's
+    /// PRI and SEC clicked nothing a mod drew (Easy Waypoints' list, an inventory sorter's buttons).
+    fn android_window_button(
+        &mut self,
+        lp: &mut crate::game::ClientTurn,
+        events: &dyn super::event_loop::EventLoopCtl,
+        button: MouseButton,
+        down: bool,
+    ) {
+        let id = self
+            .client
+            .window
+            .0
+            .as_ref()
+            .map_or(WindowId::dummy(), |w| w.id());
+        self.handle_window_event(
+            lp,
+            events,
+            id,
+            WindowEvent::MouseInput {
+                device_id: DeviceId::dummy(),
+                state: if down {
+                    ElementState::Pressed
+                } else {
+                    ElementState::Released
+                },
+                button,
+            },
+            InputOrigin::User,
+        );
     }
     pub(super) fn android_aux_touch(
         &mut self,
@@ -1636,7 +1589,7 @@ impl crate::game::ClientGame<'_> {
         {
             self.client.mobile.controls.consume_ignored(t.id, true);
             if last {
-                self.android_menu_mouse(lp, events, id, right, false)?;
+                self.android_menu_mouse(lp, events, right, false)?;
             }
             return Ok(true);
         }
@@ -2143,7 +2096,7 @@ impl crate::game::ClientGame<'_> {
                     }
                     Action::MouseButton(right) => {
                         if self.client.mobile.ui.press_mouse(t.id, right) {
-                            self.android_menu_mouse(lp, events, id, right, true)?;
+                            self.android_menu_mouse(lp, events, right, true)?;
                         }
                     }
                     Action::VirtualMouse => {
@@ -2156,7 +2109,7 @@ impl crate::game::ClientGame<'_> {
                             self.loom_release(lp);
                         }
                         for right in self.client.mobile.ui.release_all_mouse() {
-                            self.android_menu_mouse(lp, events, id, right, false)?;
+                            self.android_menu_mouse(lp, events, right, false)?;
                         }
                         self.client.mobile.ui.cancel();
                         self.client.mobile.ui.menu_direct_pointer =
@@ -2532,12 +2485,10 @@ impl crate::game::ClientGame<'_> {
         if !self.client.focused || !self.client.mobile.ui.virtual_mouse {
             self.client.mobile.ui.cancel_relative();
             if self.client.mobile.ui.relative_hold(false) == Some(false) {
-                self.android_virtual_button(lp, events, MouseButton::Right, false);
+                self.android_window_button(lp, events, MouseButton::Right, false);
             }
             for right in self.client.mobile.ui.release_all_mouse() {
-                if let Some(id) = self.client.window.0.as_ref().map(|w| w.id())
-                    && let Err(error) = self.android_menu_mouse(lp, events, id, right, false)
-                {
+                if let Err(error) = self.android_menu_mouse(lp, events, right, false) {
                     log::warn!("Release virtual mouse: {error}");
                 }
             }
@@ -2547,7 +2498,7 @@ impl crate::game::ClientGame<'_> {
         // between drag with it. The release comes even after the screen closed.
         let in_menu = self.pad_in_menu();
         if let Some(down) = self.client.mobile.ui.relative_hold(in_menu) {
-            self.android_virtual_button(lp, events, MouseButton::Right, down);
+            self.android_window_button(lp, events, MouseButton::Right, down);
         }
         if !in_menu {
             return;
@@ -2560,46 +2511,13 @@ impl crate::game::ClientGame<'_> {
         } else {
             MouseButton::Left
         };
-        self.android_virtual_button(lp, events, button, true);
-        self.android_virtual_button(lp, events, button, false);
+        self.android_window_button(lp, events, button, true);
+        self.android_window_button(lp, events, button, false);
         if !right {
             self.touch_field_click();
             if self.on_text_field(lp) == Some(true) {
                 self.android_show_keyboard(lp);
             }
-        }
-    }
-    /// The virtual mouse's button going down or up where the pointer is. Elsewhere than the
-    /// inventories it is the window's press (`MouseInput`), which a screen drags under; the
-    /// inventories take it through their own path (`android_custom_mouse`), which records it as
-    /// held the same way, so the pointer's moves drag the quick craft over their slots too.
-    fn android_virtual_button(
-        &mut self,
-        lp: &mut crate::game::ClientTurn,
-        events: &dyn super::event_loop::EventLoopCtl,
-        button: MouseButton,
-        down: bool,
-    ) {
-        if matches!(self.client.screen, Screen::Inventory | Screen::Creative) {
-            if let Err(e) = self.android_custom_mouse(lp, button, down) {
-                log::warn!("Virtual mouse button: {e}");
-            }
-        } else if let Some(id) = self.client.window.0.as_ref().map(|w| w.id()) {
-            self.handle_window_event(
-                lp,
-                events,
-                id,
-                WindowEvent::MouseInput {
-                    device_id: DeviceId::dummy(),
-                    state: if down {
-                        ElementState::Pressed
-                    } else {
-                        ElementState::Released
-                    },
-                    button,
-                },
-                InputOrigin::User,
-            );
         }
     }
 }
@@ -2842,6 +2760,8 @@ mod menu_button_drag_tests {
         mod_platform::testing::with_mods(Vec::new().into(), || {
             with_client_game(|game| {
                 game.with_here(|game, lp| {
+                    // No window here: a headless game takes the press without one.
+                    game.common.options.headless = true;
                     game.client.screen = Screen::Inventory;
                     game.android_custom_mouse(lp, MouseButton::Left, true)
                         .unwrap();
