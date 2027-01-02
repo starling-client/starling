@@ -752,7 +752,6 @@ impl Renderer {
     pub fn skins_entities(&self) -> bool {
         self.entity_skin.is_some()
             && entity_skin::poses(
-                self.frame_gen.on,
                 (self.pack_post.as_ref())
                     .map(|(_, p)| p.as_ref().is_some_and(|p| p.skins_entities())),
                 self.native.is_some(),
@@ -769,13 +768,18 @@ impl Renderer {
         self.skins_entities() && !self.improved_transparency && self.pack_post.is_none()
     }
 
+    /// Frame generation is chosen but shows no more frames than without it, so it waits.
+    pub fn frame_generation_waits(&self) -> bool {
+        self.frame_gen.on && !self.frame_gen.worth.on
+    }
     pub fn frame_generation_share(&self) -> Option<f32> {
         self.frame_gen.made_share
     }
-    /// Frame generation on or off (FSR 3.1's frame interpolation).
+    /// Frame generation on or off (Feather).
     pub fn set_frame_generation(&mut self, on: bool) {
-        if !on {
+        if on != self.frame_gen.on {
             self.frame_gen.stop();
+            self.frame_gen.worth = frame_gen::Worth::new();
         }
         self.frame_gen.on = on;
     }

@@ -2,7 +2,7 @@
 #[cfg(test)]
 pub(crate) mod tests {
 
-    /// A flying rocket's vertices carry its own id for frame generation's and a temporal
+    /// A flying rocket's vertices carry its own id for a temporal
     /// upscaler's motion vectors (`Frame::entity_motion`), so the motion matched between
     /// two frames is its flight, not only the camera's.
     #[test]

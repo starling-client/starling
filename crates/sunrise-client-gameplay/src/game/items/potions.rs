@@ -166,7 +166,7 @@ impl crate::game::ClientGame<'_> {
                 (p.y + 0.2125).floor() as i32,
                 p.z.floor() as i32,
             );
-            // Frame generation and temporal upscaling follow its own flight; one not yet
+            // Temporal upscaling follows its own flight; one not yet
             // given an id (0) can't be told apart from another, so it keeps the camera's.
             let motion = if t.id == 0 {
                 0

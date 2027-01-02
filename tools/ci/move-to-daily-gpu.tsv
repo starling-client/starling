@@ -40,15 +40,6 @@ sunrise-client-render	lib	gfx::entity_skin::tests::the_shader_writes_what_the_cp
 sunrise-client-render	lib	gfx::flat::tests::flatten_writes_the_indices_of_the_per_section_draws	crates/sunrise-client-render/src/gfx/flat.rs:1499	gpu
 sunrise-client-render	lib	gfx::frame_gen::hdr_tests::a_made_frame_of_the_float_frame_keeps_its_light_and_lands_halfway	crates/sunrise-client-render/src/gfx/frame_gen/hdr_tests.rs:189	gpu
 sunrise-client-render	lib	gfx::frame_gen::hdr_tests::hdr_output_shows_a_made_frame_as_the_real_one	crates/sunrise-client-render/src/gfx/frame_gen/hdr_tests.rs:248	gpu
-sunrise-client-render	lib	gfx::frame_gen::interpolation::tests::moves_the_view_halfway_with_the_camera	crates/sunrise-client-render/src/gfx/frame_gen/interpolation.rs:854	gpu
-sunrise-client-render	lib	gfx::frame_gen::interpolation::tests::moves_what_has_its_own_motion_vectors_halfway	crates/sunrise-client-render/src/gfx/frame_gen/interpolation.rs:873	gpu
-sunrise-client-render	lib	gfx::frame_gen::interpolation::tests::moves_what_the_optical_flow_follows_halfway	crates/sunrise-client-render/src/gfx/frame_gen/interpolation.rs:835	gpu
-sunrise-client-render	lib	gfx::frame_gen::motion::tests::new_runs_write_w_only_when_asked	crates/sunrise-client-render/src/gfx/frame_gen/motion.rs:500	gpu
-sunrise-client-render	lib	gfx::frame_gen::motion::tests::tracks_each_entity_by_id	crates/sunrise-client-render/src/gfx/frame_gen/motion.rs:361	gpu
-sunrise-client-render	lib	gfx::frame_gen::motion::tests::translucent_items_need_the_atlas	crates/sunrise-client-render/src/gfx/frame_gen/motion.rs:438	gpu
-sunrise-client-render	lib	gfx::frame_gen::motion::tests::without_new_runs_only_matched_entities_are_staged	crates/sunrise-client-render/src/gfx/frame_gen/motion.rs:408	gpu
-sunrise-client-render	lib	gfx::frame_gen::optical_flow::tests::finds_a_shift_and_a_scene_change	crates/sunrise-client-render/src/gfx/frame_gen/optical_flow.rs:656	gpu
-sunrise-client-render	lib	gfx::frame_gen::optical_flow::tests::repeated_cuts_and_stable_frames_update_the_history	crates/sunrise-client-render/src/gfx/frame_gen/optical_flow.rs:694	gpu
 sunrise-client-render	lib	gfx::gpu_culling::tests::detail_times_both_phases_and_leaves_the_draws_alone	crates/sunrise-client-render/src/gfx/gpu_culling.rs:3228	gpu
 sunrise-client-render	lib	gfx::gpu_culling::tests::the_count_draws_draw_each_kept_section_with_its_origin	crates/sunrise-client-render/src/gfx/gpu_culling.rs:3411	gpu
 sunrise-client-render	lib	gfx::gpu_culling::tests::the_gpu_draws_what_the_integer_test_keeps	crates/sunrise-client-render/src/gfx/gpu_culling.rs:2868	gpu

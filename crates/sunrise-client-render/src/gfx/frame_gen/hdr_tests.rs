@@ -1,10 +1,9 @@
 //! Frame generation on the float frame with HDR output (#12989): the made frame keeps the
 //! light above paper white, lands halfway, and HDR's last pass shows it as a real frame.
 
-use super::optical_flow::tests as of;
-use super::{Camera, FrameGen};
+use super::FrameGen;
+use super::feather::tests as feather;
 use crate::gfx::{hdr, hud_coverage, world_post::Post};
-use glam::Mat4;
 
 const SIZE: [u32; 2] = [512, 288];
 const FLOAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -16,10 +15,9 @@ fn bright() -> f32 {
     8f32.powf(1.0 / 2.2)
 }
 
-/// The float frame's light: cells of one primary each (`of::pattern`), and every fifth cell
+/// The float frame's light: 4x4 pixel cells of one primary each at random, and every fifth cell
 /// across and down at 8 times paper white, all moved by `shift` pixels.
 fn light(shift: [i32; 2]) -> Vec<[f32; 4]> {
-    let primaries = of::pattern(SIZE, 100, shift);
     (0..(SIZE[0] * SIZE[1]) as usize)
         .map(|i| {
             let (x, y) = ((i as u32 % SIZE[0]) as i32, (i as u32 / SIZE[0]) as i32);
@@ -27,8 +25,14 @@ fn light(shift: [i32; 2]) -> Vec<[f32; 4]> {
             if cell.iter().all(|c| c.rem_euclid(5) == 0) {
                 [bright(), bright(), bright(), 1.0]
             } else {
-                let [r, g, b] = [0, 1, 2].map(|c| f32::from(primaries[i * 4 + c]) / 255.0);
-                [r, g, b, 1.0]
+                let mut h = (cell[0] as u32).wrapping_mul(0x9e37_79b9)
+                    ^ (cell[1] as u32).wrapping_mul(0x85eb_ca6b);
+                h ^= h >> 15;
+                h = h.wrapping_mul(0x2c1b_3c6d);
+                h ^= h >> 12;
+                let mut c = [0.0, 0.0, 0.0, 1.0];
+                c[(h >> 8) as usize % 3] = (128 + (h & 0xff) / 2) as f32 / 255.0;
+                c
             }
         })
         .collect()
@@ -55,26 +59,15 @@ fn texture(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::Texture 
 }
 
 fn upload(device: &wgpu::Device, queue: &wgpu::Queue, pixels: &[[f32; 4]]) -> wgpu::TextureView {
-    let t = texture(device, FLOAT);
     let halves: Vec<u16> = pixels
         .iter()
         .flat_map(|p| p.map(|v| half::f16::from_f32(v).to_bits()))
         .collect();
-    queue.write_texture(
-        t.as_image_copy(),
-        bytemuck::cast_slice(&halves),
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(SIZE[0] * 8),
-            rows_per_image: None,
-        },
-        t.size(),
-    );
-    t.create_view(&Default::default())
+    feather::upload(device, queue, SIZE, FLOAT, bytemuck::cast_slice(&halves))
 }
 
 fn read_float(device: &wgpu::Device, queue: &wgpu::Queue, t: &wgpu::Texture) -> Vec<[f32; 4]> {
-    of::read(device, queue, t, 8)
+    feather::read(device, queue, t, 8)
         .chunks(8)
         .map(|c| {
             std::array::from_fn(|i| half::f16::from_le_bytes([c[2 * i], c[2 * i + 1]]).to_f32())
@@ -82,66 +75,23 @@ fn read_float(device: &wgpu::Device, queue: &wgpu::Queue, t: &wgpu::Texture) -> 
         .collect()
 }
 
-/// Frame generation as the renderer runs it on the float frame, the camera still.
+/// Frame generation as the renderer runs it on the float frame.
 struct Run {
     device: wgpu::Device,
     queue: wgpu::Queue,
     post: Post,
     fg: FrameGen,
-    camera: Camera,
     config: wgpu::SurfaceConfiguration,
 }
 
 impl Run {
     fn new() -> Option<Self> {
-        let (device, queue) = of::device()?;
-        let depth = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: SIZE[0],
-                height: SIZE[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let depth = depth.create_view(&Default::default());
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(0.01),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        queue.submit([encoder.finish()]);
+        let (_, device, queue) = crate::gfx::test_gpu::optional_device()?;
         let mut fg = FrameGen::new();
-        let atlas = of::upload(&device, &queue, [1, 1], &[0; 4]);
-        fg.track_entities(&device, &atlas, &[], &[], glam::DVec3::ZERO);
+        assert!(fg.runs(&device, FLOAT));
         Some(Self {
             post: Post::new(&device, FLOAT, ""),
             fg,
-            camera: Camera {
-                jittered: Mat4::IDENTITY,
-                view_proj: Mat4::IDENTITY,
-                depth,
-                render_size: SIZE,
-                jitter: [0.0; 2],
-                reproject: None,
-                near: 0.05,
-                far: 512.0,
-                fov_y: 1.2,
-            },
             config: wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
                 format: wgpu::TextureFormat::Rgb10a2Unorm,
@@ -168,23 +118,21 @@ impl Run {
         self.post
             .finish_with(&mut encoder, &world, &self.post.bind(device, &source), None);
         let made = self.fg.generate(
-            device,
             queue,
             &mut encoder,
             &self.post,
             made,
-            &self.camera,
+            (glam::Mat4::IDENTITY, glam::DVec3::ZERO),
             Some(PEAK),
+            None,
         );
         queue.submit([encoder.finish()]);
-        self.camera.reproject = Some(Mat4::IDENTITY);
         made
     }
 }
 
 /// A highlight at 8 times paper white among primaries, moving 4 pixels: the made frame has
-/// it halfway, as bright, and holds no negative or non-finite value. Light past 1 would
-/// spill out of the optical flow's 8-bit luma without the float frame's.
+/// it halfway, as bright, and holds no negative or non-finite value.
 #[test]
 #[ignore = "daily"]
 fn a_made_frame_of_the_float_frame_keeps_its_light_and_lands_halfway() {
@@ -194,11 +142,8 @@ fn a_made_frame_of_the_float_frame_keeps_its_light_and_lands_halfway() {
     };
     let made = texture(&run.device, FLOAT);
     let made_view = made.create_view(&Default::default());
-    // FSR uses the game's vectors only for 10 frames after a reset; the camera is still.
     let still = light([0, 0]);
-    for _ in 0..20 {
-        run.frame(&still, &made_view);
-    }
+    run.frame(&still, &made_view);
     let moved = light([4, 0]);
     assert!(run.frame(&moved, &made_view));
     let got = read_float(&run.device, &run.queue, &made);
@@ -227,9 +172,7 @@ fn a_made_frame_of_the_float_frame_keeps_its_light_and_lands_halfway() {
         "{made_error} against {before} and {after}"
     );
     // The highlight's pixels where it is halfway keep its light: none clipped at paper
-    // white (1) or past 8 times it. FSR mixes in a little of the still camera's estimate
-    // where the two frames' colours differ (white against a primary), so they sit a few
-    // percent under it.
+    // white (1) or past 8 times it.
     let mut highlight: Vec<f32> = (0..truth.len())
         .filter(|&i| inside(i) && truth[i][0] == bright())
         .map(|i| got[i][0])
@@ -274,7 +217,7 @@ fn hdr_output_shows_a_made_frame_as_the_real_one() {
         let target = texture(&run.device, hdr::Output::Pq.format());
         hdr.present(&run.queue, &mut encoder, &target, true, None);
         run.queue.submit([encoder.finish()]);
-        of::read(&run.device, &run.queue, &target, 4)
+        feather::read(&run.device, &run.queue, &target, 4)
     };
     let real = show(&run, &mut hdr, false);
     let frame = hdr
@@ -296,8 +239,8 @@ fn hdr_output_shows_a_made_frame_as_the_real_one() {
     let (real, made) = (codes(&real), codes(&made));
     // The highlight shows above paper white (203 nits is PQ code 592 of 1023).
     assert!(real.iter().any(|&c| c > 700), "no light above paper white");
-    // The interpolation samples the two frames bilinearly in float, a hair off a pixel's
-    // centre at most: a channel may round to the next half float, one PQ code at most.
+    // The passes sample the two frames bilinearly in float, a hair off a pixel's centre at
+    // most: a channel may round to the next half float, one PQ code at most.
     let off = real.iter().zip(&made).filter(|(a, b)| a != b).count();
     let most = real.iter().zip(&made).map(|(a, b)| a.abs_diff(*b)).max();
     assert!(

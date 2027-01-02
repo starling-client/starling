@@ -82,7 +82,7 @@ impl crate::game::ClientGame<'_> {
                 (p.y + 0.2125).floor() as i32,
                 p.z.floor() as i32,
             );
-            // Frame generation and temporal upscaling follow its own flight.
+            // Temporal upscaling follows its own flight.
             self.mark_motion(
                 out.len(),
                 sunrise_gameplay_common::game::MOTION_OBJECT | u64::from(id),

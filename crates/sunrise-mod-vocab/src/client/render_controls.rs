@@ -43,8 +43,8 @@ pub enum FrameGenerationMode {
     /// No frame interpolation.
     #[default]
     Off,
-    /// AMD FidelityFX Super Resolution 3.1 frame interpolation.
-    Fsr31,
+    /// Feather's frame interpolation.
+    Feather,
 }
 
 /// GPU terrain culling mode.
@@ -211,7 +211,7 @@ pub struct RenderControlsState {
     pub upscaling_sharpness: u8,
     /// Screenshot supersampling multiplier (`1`, `2`, `4`, or `8`).
     pub screenshot_quality: u8,
-    /// Frame interpolation mode (`Off` or `Fsr31`).
+    /// Frame interpolation mode (`Off` or `Feather`).
     pub frame_generation: FrameGenerationMode,
     /// Max chunk mesh uploads per frame (`0` = unlimited).
     pub chunk_updates: u16,

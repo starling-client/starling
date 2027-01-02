@@ -3478,6 +3478,7 @@ pub(super) mod tests {
                         encoder,
                         surface: None,
                         after,
+                        hand_over: None,
                         lost: None,
                     };
                     if let Err(back) = queue.submit_later(job) {

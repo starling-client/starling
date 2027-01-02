@@ -1339,6 +1339,18 @@ impl Renderer {
                 pack_reads_world || fg,
             )
         };
+        // Frame generation keeps the world: drawn into its own target, it needs no copy.
+        let kept_world = fg && self.world_post.only_copies();
+        let scaled = match scaled {
+            Some((_, depth)) if kept_world => {
+                let format = self.output.frame.format;
+                let world =
+                    self.frame_gen
+                        .world(&self.device, &self.world_post, &self.config, format);
+                Some((world, depth))
+            }
+            scaled => scaled,
+        };
         // `Globals.ScreenSize` for the world's passes: the world target's size, scaled or not.
         let world_size = self
             .world_post
@@ -2103,13 +2115,6 @@ impl Renderer {
             let halfway_hand = &frame.hand[..hand_quads as usize * 4];
             self.frame_gen
                 .halfway_hand(halfway_hand, hand_view, &mut self.entity_batch.combined);
-            self.frame_gen.track_entities(
-                &self.device,
-                &self.entity_atlas,
-                frame.entities,
-                frame.entity_motion,
-                frame.camera,
-            );
         }
         let all_entities = &self.entity_batch.combined;
         // Glowing entities' silhouettes posed on the GPU go last, past every

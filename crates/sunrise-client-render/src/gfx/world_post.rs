@@ -464,16 +464,6 @@ impl Post {
         Mat4::from_translation(jitter.extend(0.0))
     }
 
-    /// This frame's jitter in rendered pixels, y down (FSR's `jitterOffset`); zero
-    /// without TAA.
-    pub fn jitter_pixels(&self) -> [f32; 2] {
-        let Some(size) = self.size().filter(|_| self.taa_on) else {
-            return [0.0; 2];
-        };
-        let j = self.taa_this_frame.jitter;
-        [j[0] * size[0] as f32 * 0.5, -j[1] * size[1] as f32 * 0.5]
-    }
-
     /// Tests: no target, as `prepare`'s out-of-memory fallback leaves it
     /// (`TestHooks::fail_scaled_targets`).
     #[cfg(feature = "test-support")]
@@ -490,7 +480,7 @@ impl Post {
         window: [u32; 2],
         always: bool,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
-        if self.scale == 1.0 && !self.antialias && !self.taa_on && !always {
+        if self.only_copies() && !always {
             self.target = None;
             return None;
         }
@@ -724,6 +714,23 @@ impl Post {
                 .unwrap_or(&self.copy)
         };
         self.draw_onto(encoder, screen, group, pipeline, timing);
+    }
+
+    /// Whether `finish` only copies the world target onto the screen: a world drawn into the
+    /// target `finish` would write is the same picture.
+    pub fn only_copies(&self) -> bool {
+        self.scale == 1.0 && !self.antialias && !self.taa_on
+    }
+
+    /// Copy what `group` binds (`bind`), a world `finish` drew, onto `screen` as it is.
+    pub fn show(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        screen: &wgpu::TextureView,
+        group: &wgpu::BindGroup,
+        timing: Option<&mut super::pack_timing::PassTiming>,
+    ) {
+        self.draw_onto(encoder, screen, group, &self.copy, timing);
     }
 
     /// Draw what `group` binds onto `screen` through `pipeline`.
