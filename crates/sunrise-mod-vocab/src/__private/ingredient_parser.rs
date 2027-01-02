@@ -68,6 +68,18 @@ pub type CustomIds<'a, A> = &'a dyn Fn(&Value, &str) -> Option<(Vec<String>, A)>
 #[doc(hidden)]
 pub type IngredientData<'a> =
     &'a dyn Fn(&serde_json::Map<String, Value>) -> Option<sunrise_core::nbt::Compound>;
+/// `Identifier.parse`: an id or `#tag` without a namespace is one of `minecraft:`'s.
+// hidden: the game's ingredient adapter keeps the same tag name the parser looked up.
+#[doc(hidden)]
+pub fn with_namespace(id: &str) -> std::borrow::Cow<'_, str> {
+    if id.contains(':') {
+        return id.into();
+    }
+    match id.strip_prefix('#') {
+        Some(tag) => format!("#minecraft:{tag}").into(),
+        None => format!("minecraft:{id}").into(),
+    }
+}
 impl<A> WalkedIngredient<A> {
     /// Only component-independent ingredients can use item-list matching.
     pub fn is_simple(&self) -> bool {
@@ -158,6 +170,7 @@ impl<A> WalkedIngredient<A> {
         let mut named = false;
         let mut add = |s: &str| {
             named = true;
+            let s = &*with_namespace(s);
             let more: Vec<String> = match s.strip_prefix('#') {
                 Some(tag) => match tags(tag) {
                     Some(items) => items,
@@ -169,7 +182,7 @@ impl<A> WalkedIngredient<A> {
                 // `Ingredient.NON_AIR_HOLDER_SET_CODEC`: a directly named id is
                 // never air, or the file fails; a tag's members aren't checked,
                 // as vanilla checks only the direct list (#1273).
-                None if s == "minecraft:air" || s == "air" => {
+                None if s == "minecraft:air" => {
                     valid = false;
                     return;
                 }
@@ -348,7 +361,7 @@ impl<A> WalkedIngredient<A> {
                 if tag.contains('#') {
                     return None;
                 }
-                let mut list = block_tags(tag)?;
+                let mut list = block_tags(&with_namespace(tag))?;
                 dedup_keep_order(&mut list);
                 return Some(Self::flat(list));
             }

@@ -94,7 +94,23 @@ impl Loading {
             self.failure = None;
             return Ok(());
         }
-        let options = self.options.as_ref().ok_or("loading already finished")?;
+        // The game took the options and then refused what had loaded (`finish`). It registered
+        // its content with this process, so only a new one loads again.
+        let Some(options) = self.options.as_ref() else {
+            #[cfg(target_os = "android")]
+            {
+                sunrise_client::preparer::mark_prepared_again();
+                sunrise_client::logging::flush();
+                crate::android::restart_app_saying("Starting with the new game files…");
+                return Ok(());
+            }
+            #[cfg(not(target_os = "android"))]
+            return Err(self
+                .failure
+                .clone()
+                .unwrap_or_else(|| "loading already finished".into())
+                .into());
+        };
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
@@ -111,6 +127,7 @@ impl Loading {
         // Follow the new generation after the failed startup's result was delivered.
         self.follow_loader(receiver, handle);
         self.failure = None;
+        self.setup.failing = None;
         // A sound output opened before the load failed read its sound events from the empty
         // resources, and the handoff keeps it as is (no reload for the same folder): the game
         // stayed silent. Without one the handoff opens it on the resources just loaded.

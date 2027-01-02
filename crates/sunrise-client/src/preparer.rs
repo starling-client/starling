@@ -251,6 +251,26 @@ pub fn complete_sounds(resources: &Path) {
     }
 }
 
+/// Kept while the app starts again on files it just prepared, because the game refused what it
+/// had loaded from the old ones: refused again, they are not prepared a third time unasked.
+fn prepared_again_mark() -> std::path::PathBuf {
+    crate::logging::private_home().join("prepared-again")
+}
+
+pub fn mark_prepared_again() {
+    if let Err(e) = std::fs::write(prepared_again_mark(), b"") {
+        log::warn!("Sunrise: {}: {e}", prepared_again_mark().display());
+    }
+}
+
+pub fn prepared_again() -> bool {
+    prepared_again_mark().is_file()
+}
+
+pub fn clear_prepared_again() {
+    let _ = std::fs::remove_file(prepared_again_mark());
+}
+
 /// Once the game has loaded the prepared `resources`, the official files they were prepared
 /// from go (accounts::drop_files), on a thread of their own: thousands of files to delete. Not
 /// while the resources lack their sounds, which `complete_sounds` still takes from them.

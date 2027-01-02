@@ -11,7 +11,10 @@ use super::{ItemStack, Items};
 use display::display_stacks;
 pub use mod_api::item::crafting::{IngredientRule, Shape};
 use mod_api::{
-    __private::{WalkedIngredient, ingredient_parser::CustomIds},
+    __private::{
+        WalkedIngredient,
+        ingredient_parser::{CustomIds, with_namespace},
+    },
     IngredientPredicate,
 };
 use serde_json::Value;
@@ -199,7 +202,7 @@ impl Ingredient {
         let tag = v
             .as_str()
             .and_then(|s| s.strip_prefix('#'))
-            .map(str::to_owned);
+            .map(|tag| with_namespace(tag).into_owned());
         Self::of_walked(walked, items, tag)
     }
     /// Preserve the standard shapes and the predicate bound to each custom leaf.

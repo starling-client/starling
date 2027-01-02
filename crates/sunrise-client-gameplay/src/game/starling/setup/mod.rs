@@ -156,6 +156,9 @@ pub struct Setup {
     /// Prepared once already: what it made did not load either (the failure says why), so it is
     /// not prepared again unasked.
     prepared: bool,
+    /// The mods whose packages hold what the failure names, looked for once a failure
+    /// (`native_mods_failing` reads the packages).
+    pub(super) failing: Option<Vec<String>>,
     /// Prepared and loading: the setup stays up until the menu's font is there (the loading
     /// screen without it draws every letter as an empty box).
     pub(super) starting: bool,
@@ -243,15 +246,17 @@ fn step(setup: &Setup, failure: &str, resources: bool) -> Step {
     if setup.starting {
         return Step::Done;
     }
-    // The prepared files load, and native mods were opened with them: what failed is theirs.
+    // The prepared files load, and the failure names a mod's file or native mods were opened with
+    // them: what failed is theirs.
     #[cfg(target_os = "android")]
     if resources
         && preparer::stage() == Stage::Idle
-        && !sunrise_client::android::native_libs_opened().is_empty()
+        && let mods = setup.failing.clone().unwrap_or_default()
+        && (!mods.is_empty() || !sunrise_client::android::native_libs_opened().is_empty())
     {
         return Step::ModsFailed {
             failure: failure.to_owned(),
-            mods: crate::game::client_side::native_builds::native_mods_failing(failure),
+            mods,
         };
     }
     if setup.prepared && preparer::stage() == Stage::Idle {
@@ -734,6 +739,10 @@ impl Loading {
         if preparer::running() {
             return;
         }
+        #[cfg(target_os = "android")]
+        if self.refused_for_good() {
+            return;
+        }
         match (accounts::files(), accounts::state()) {
             (Files::Ready, _) if preparer::stage() == Stage::Idle && !self.setup.prepared => {
                 preparer::start(self.vanilla_root.clone());
@@ -1086,6 +1095,33 @@ impl Loading {
         let Some((_, action)) = hit else { return };
         self.setup_action(action);
     }
+    /// Whether preparing the files again would not help: the failure names an installed mod's file,
+    /// or the game refused them once more right after they were prepared. The setup then says what
+    /// failed, instead of preparing for minutes on every start.
+    #[cfg(target_os = "android")]
+    fn refused_for_good(&mut self) -> bool {
+        let Some(failure) = &self.failure else {
+            return false;
+        };
+        if self.setup.failing.is_none() {
+            let mods = crate::game::client_side::native_builds::native_mods_failing(failure);
+            if !mods.is_empty() {
+                log::warn!(
+                    "Starling: the game did not load because of {}",
+                    mods.join(", ")
+                );
+            }
+            self.setup.failing = Some(mods);
+            // Asked once: "Try again" clears `prepared` and is not overruled by the mark.
+            if self.options.is_none() && preparer::prepared_again() {
+                self.setup.prepared = true;
+            }
+        }
+        let resources = self.vanilla_root.join("sunrise-resources.json").is_file();
+        resources
+            && (self.setup.prepared || self.setup.failing.as_ref().is_some_and(|m| !m.is_empty()))
+    }
+
     fn setup_action(&mut self, action: Action) {
         match action {
             #[cfg(target_os = "android")]
@@ -1205,9 +1241,7 @@ impl Loading {
             }
             #[cfg(target_os = "android")]
             Action::TurnOffFailing => {
-                let mods = crate::game::client_side::native_builds::native_mods_failing(
-                    self.failure.as_deref().unwrap_or(""),
-                );
+                let mods = self.setup.failing.clone().unwrap_or_default();
                 crate::game::client_side::native_builds::turn_off_native_mods(
                     &mods,
                     &format!(
@@ -1216,6 +1250,8 @@ impl Loading {
                         mods.join(", ")
                     ),
                 );
+                // What the other mods run into next is a failure of its own.
+                preparer::clear_prepared_again();
                 crate::android::restart_app_saying("Starting with your other mods…");
             }
             #[cfg(target_os = "android")]
@@ -1251,6 +1287,15 @@ impl Loading {
                     preparer::start(self.vanilla_root.clone())
                 }
                 (_, Files::Failed(_)) => accounts::download_files(),
+                // Prepared before and refused again (`refused_for_good`): the official files went
+                // once the game had loaded, so they are fetched, then prepared.
+                (_, Files::Missing)
+                    if self.setup.prepared && matches!(accounts::state(), State::SignedIn(_)) =>
+                {
+                    preparer::clear_prepared_again();
+                    self.setup.prepared = false;
+                    accounts::download_files();
+                }
                 _ if self.setup.provider == Some(Kind::Ely) => self.setup_action(Action::Ely),
                 _ if self.setup.provider == Some(Kind::Offline) => {
                     self.setup.form = Some(Form::new(Kind::Offline));

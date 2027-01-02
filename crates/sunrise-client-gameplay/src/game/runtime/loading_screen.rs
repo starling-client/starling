@@ -1002,6 +1002,8 @@ impl ApplicationHandler for App {
                         // Starling: the prepared resources loaded, the files they came from
                         // can go.
                         sunrise_client::preparer::drop_downloads(&loading.vanilla_root);
+                        #[cfg(target_os = "android")]
+                        sunrise_client::preparer::clear_prepared_again();
                         Step::Ready(Box::new(game))
                     }
                     Some(Ok(None)) => Step::Done,

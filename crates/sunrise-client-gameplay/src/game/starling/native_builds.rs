@@ -1319,8 +1319,9 @@ pub fn native_libs_refused(refusals: &[String], code: i32) -> ! {
     crate::android::exit_now(code)
 }
 
-/// The native mods whose packages hold a file a failed load names (`data/<namespace>/….json`, as a
-/// refused recipe's line says it), by id: those to turn off so the others play.
+/// The mods whose packages hold a file a failed load names (`data/<namespace>/….json`, as a refused
+/// recipe's line says it), by id: those to turn off so the others play. Native mods, and the
+/// content-only ones of `sunrise-mods/`, which open no library.
 pub fn native_mods_failing(failure: &str) -> Vec<String> {
     let named: BTreeSet<&str> = failure
         .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
@@ -1339,8 +1340,42 @@ pub fn native_mods_failing(failure: &str) -> Vec<String> {
         .filter(|package| named.iter().any(|file| package.path().join(file).is_file()))
         .filter_map(|package| package.file_name().to_str().map(str::to_owned))
         .collect();
+    let list = sunrise_client::mod_list::ModList::load(&ClientGame::game_dir());
+    ids.extend(
+        content_mods_holding(
+            &ClientGame::game_dir().join(sunrise_client::mod_list::DIR),
+            &named,
+        )
+        .into_iter()
+        .filter(|id| list.enabled.contains(id) && !list.disabled.contains(id)),
+    );
     ids.sort();
+    ids.dedup();
     ids
+}
+
+/// The content mods of `folder` (packages and unpacked folders) that hold one of the files `named`.
+fn content_mods_holding(folder: &std::path::Path, named: &BTreeSet<&str>) -> Vec<String> {
+    if named.is_empty() {
+        return Vec::new();
+    }
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            if path.is_dir() {
+                return named.iter().any(|file| path.join(file).is_file());
+            }
+            std::fs::File::open(path)
+                .ok()
+                .and_then(|file| zip::ZipArchive::new(file).ok())
+                .is_some_and(|zip| named.iter().any(|file| zip.index_for_name(file).is_some()))
+        })
+        .filter_map(|path| sunrise_mod_package::Package::read(&path).ok())
+        .map(|package| package.manifest.id)
+        .collect()
 }
 
 /// The native mods `ids` turned off, as the Mods page's switch turns them, with `notice` for the

@@ -41,3 +41,17 @@ fn a_directly_named_air_fails_the_walk_but_a_tag_holding_it_does_not() {
     let walked = walk(json!("#fixture:with_air"), &tags).expect("the tag walks");
     assert_eq!(walked.order, ["a:b", "minecraft:air"]);
 }
+
+#[test]
+fn an_id_or_tag_without_a_namespace_is_one_of_minecrafts() {
+    let tags = std::collections::HashMap::from([(
+        "minecraft:logs".to_owned(),
+        vec!["minecraft:oak_log".to_owned()],
+    )]);
+    for v in [json!("#logs"), json!("#minecraft:logs"), json!("oak_log")] {
+        let walked = walk(v.clone(), &tags).unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(walked.order, ["minecraft:oak_log"], "{v}");
+    }
+    // A tag that is not there still fails the file.
+    assert!(walk(json!("#planks"), &tags).is_none());
+}
