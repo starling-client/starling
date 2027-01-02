@@ -305,6 +305,14 @@ impl crate::game::ServerGame<'_> {
         vehicle: ServerOccupant,
         family: Option<Family>,
     ) {
+        // `Entity.rideTick`'s reset for a server player (`ride_tick_enter` does it
+        // for every other passenger): no motion and no fall carried into or out of
+        // the ride, so a boat boarded mid-fall does not hurt on landing after its
+        // rider gets off (#1539).
+        if let Some(player) = lp.common.pl.player.as_mut() {
+            player.velocity = Vec3::ZERO;
+            player.fall_distance = 0.0;
+        }
         let Some(vehicle_wire) = self.occupant_wire(lp, vehicle) else {
             return;
         };
